@@ -33,20 +33,28 @@ how each problem was found), see [docs/PORTING-NOTES.md](docs/PORTING-NOTES.md).
 
 ## Download and install
 
-Get the zips from the [Releases](../../releases) page.
+The [Releases](../../releases) page has two downloads. Both are the same
+game with the same content: the game data, the 3DO voices and music, and
+all four Precursors remix discs.
 
-**`uqm.cia` (recommended).** Install with FBI or another CIA installer;
-the game then starts from the HOME menu, with its own icon and animated
-banner. It carries everything: the game data, the 3DO voices and music,
-and all four Precursors remix discs. That makes it about 390 MB, so the
-install takes a few minutes.
+**`uqm.cia` (recommended)** installs as a HOME menu title, with its own
+icon and animated banner. Install it with FBI, either of two ways:
 
-**`uqm.3dsx`.** For the Homebrew Launcher: copy `3ds/uqm/uqm.3dsx` to the
-SD card. This one does not carry the game data; put the content package
-`uqm-0.8.0-content.uqm` (from the SourceForge `sc2` project, UQM 0.8.0)
-in `sdmc:/3ds/uqm/content/packages/`, and any add-on packs in
-`sdmc:/3ds/uqm/content/addons/`. `tools/get-content.sh --install
-<SD>/3ds/uqm all` downloads and places everything.
+- **From the 3DS itself:** in FBI, choose *Remote Install → Scan QR
+  Code* and scan this code. It always points at the latest release's
+  `uqm.cia`. The 3DS needs an internet connection, and the download is
+  about 390 MB, so it takes a while over the 3DS's Wi-Fi.
+
+  <img src="docs/qr-cia.png" alt="QR code for the latest uqm.cia" width="200">
+
+- **From a PC:** copy `uqm.cia` to the SD card, then in FBI choose *SD*,
+  select `uqm.cia` and *Install CIA*. You can delete the file afterwards.
+
+**`uqm-0.8.0-3ds-<date>-3dsx.zip`** is for the Homebrew Launcher. Copy
+the zip's `3ds` folder to the root of the SD card, merging it with the
+one already there. That puts `uqm.3dsx` and its `content` folder (about
+385 MB) in `sdmc:/3ds/uqm/`; the game is then in the Homebrew Launcher's
+list.
 
 Either way:
 
@@ -148,7 +156,7 @@ Bash on Windows) and Python 3.
 ./tools/get-content.sh all           # game data and add-ons -> downloads/
 ./tools/make-cia.sh                  # -> uqm.cia, with all of downloads/ in it
 ./tools/make-cia.sh --no-addons      # a 13 MB .cia; add-ons then go on the SD card
-python3 tools/make-release.py        # release zips -> dist/
+python3 tools/make-release.py        # dist/: uqm.cia and the Homebrew Launcher zip
 ```
 
 - The patched UQM source is in `uqm-0.8.0/`;
@@ -161,7 +169,13 @@ python3 tools/make-release.py        # release zips -> dist/
   fleet's direction), `--still-banner`, `--banner-spin N`, `--cci` (a
   cartridge image that emulators run without installing).
 - No game content is in this repository; `tools/get-content.sh` fetches
-  it from the official sources.
+  it from the official sources. `tools/make-release.py` copies `uqm.cia`
+  into `dist/` and zips `uqm.3dsx` with the content from `downloads/`,
+  laid out as on the SD card (`--no-content` for a 1 MB zip without it).
+  The QR code in `docs/qr-cia.png` links to
+  `releases/latest/download/uqm.cia`, so it keeps working as long as each
+  release has an asset named exactly `uqm.cia` and is not marked as a
+  pre-release.
 - Testing aids: `tools/make-test-saves.py` makes saves that start at the
   Starbase, in Mars orbit, at the Sa-Matra, and at the Sa-Matra with
   escape allowed; `tools/modtest/render.c` plays a module through the DSP
@@ -351,8 +365,9 @@ steps can't come faster. The port draws frames in between:
 | `platform/3ds/` | The port's own code: startup and system glue (`uqm3ds.c`), top-screen presenter (`present.c`), bottom screen (`bottom.c`), ship cards (`shipcard.c`), melee flagship (`meleeflag.c`), network lobby and local wireless (`lobby.c`, `netlocal.c`), DSP music (`modplay.c`, `moddsp.c`), button texts (`texts.c`), title settings (`uqm.rsf`) |
 | `uqm-0.8.0/` | UQM 0.8.0's source with the port's changes, each marked `[3DS port]` |
 | `patches/` | Those changes as one patch against upstream |
-| `tools/` | Content download, `.cia` packing and banner, test saves, module test renderer, release zips |
+| `tools/` | Content download, `.cia` packing and banner, test saves, module test renderer, release files |
 | `docs/PORTING-NOTES.md` | The detailed technical notes |
+| `docs/qr-cia.png` | QR code of the latest release's `uqm.cia`, for FBI's Remote Install |
 | `Makefile`, `sources.mk`, `docker-build.sh` | The build |
 
 ## Credits and license

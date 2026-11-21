@@ -795,7 +795,7 @@ follows its design.
 | `platform/3ds/meleeflag.c` | The flagship as a Super Melee ship: its design, icons and editor |
 | `tools/make-test-saves.py` | Saved games for testing the later parts of the campaign |
 | `tools/get-content.sh` | Downloads the game data and add-ons and puts them on an SD card |
-| `tools/make-release.py` | Packs the built `.cia` and `.3dsx` into release zips in `dist/` |
+| `tools/make-release.py` | Puts the release files in `dist/`: `uqm.cia` and the Homebrew Launcher zip with the content |
 | `tools/make-cia.sh`, `tools/cia/` | Packs the port as an installable title with the game's content in it: the packing tools' image, the banner and icon artwork, the animated banner model, the packing steps |
 | `platform/3ds/uqm.rsf` | The installed title's identity and permissions, for makerom |
 | `sources.mk` | Source list generated from upstream `Makeinfo` files (`make sources`) |
@@ -936,10 +936,17 @@ Upstream changes, all marked `[3DS port]`:
 python3 tools/make-release.py              # -> dist/
 ```
 
-`tools/make-release.py` packs `uqm.cia` and `uqm.3dsx` (as
-`3ds/uqm/uqm.3dsx`, ready to copy to the SD card) into two zip files in
-`dist/`, each with a `README.txt` for players and UQM's `COPYING`. It
-refuses a debug build.
+`tools/make-release.py` puts two files in `dist/`: a copy of `uqm.cia`,
+not zipped (zipping saved 2%, and FBI can install a bare `.cia` from a
+link or QR code), and a zip for the Homebrew Launcher laid out as on the
+SD card: `3ds/uqm/uqm.3dsx`, `3ds/uqm/content/` with the content package
+and every add-on from `downloads/` (the `.uqm` packs stored, not
+recompressed), a `README.txt` for players and UQM's `COPYING`.
+`--no-content` leaves the content out. It refuses a debug build.
+`docs/qr-cia.png` (made with segno) encodes
+`https://github.com/Bamboo01/ur-quan-masters-3ds-port/releases/latest/download/uqm.cia`
+for FBI's Remote Install; it needs every release to carry an asset named
+`uqm.cia` and not to be a pre-release.
 
 ## License
 

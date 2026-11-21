@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
-"""Packs the built port into zip files for a release, in dist/:
+"""Puts the files of a release in dist/:
 
-    uqm-0.8.0-3ds-<date>-cia.zip    uqm.cia (the installable title, with all
-                                    the game's content in it)
-    uqm-0.8.0-3ds-<date>-3dsx.zip   3ds/uqm/uqm.3dsx, laid out as on the SD
-                                    card, for the Homebrew Launcher
+    uqm.cia                          the installable title, with all the
+                                     game's content in it (a copy of the
+                                     built ./uqm.cia, not zipped, so that
+                                     FBI can install it from a link or QR
+                                     code)
+    uqm-0.8.0-3ds-<date>-3dsx.zip    for the Homebrew Launcher, laid out as
+                                     on the SD card: 3ds/uqm/uqm.3dsx and
+                                     3ds/uqm/content/ with the game data and
+                                     the add-ons (voices, 3DO music,
+                                     remixes), plus README.txt and UQM's
+                                     COPYING
 
-Each also holds README.txt (what to do with it) and UQM's COPYING (the
-licenses: the code GPL v2, the content CC BY-NC-SA 2.5).
+    tools/make-release.py [--date YYYY-MM-DD] [--no-content]
 
-    tools/make-release.py [--date YYYY-MM-DD]
+--no-content leaves the game data out of the zip (about 1 MB then; the
+player puts the content in place, see README.txt).
+
+The game data comes from downloads/ (UQM_CONTENT to point elsewhere), as
+for tools/make-cia.sh: the content package uqm-*-content.uqm and, next to
+it, the add-ons uqm-*-voice.uqm, uqm-*-3domusic.uqm and uqm-remix-*.uqm
+(tools/get-content.sh fetches them).
 
 Build first: ./docker-build.sh and ./tools/make-cia.sh (release builds,
 without DEBUG_TOOLS). The script refuses a debug build.
@@ -17,58 +29,99 @@ without DEBUG_TOOLS). The script refuses a debug build.
 
 import argparse
 import datetime
+import glob
 import os
+import shutil
 import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, '..')
+ROOT = os.path.normpath(os.path.join(HERE, '..'))
 
 README = """The Ur-Quan Masters for Nintendo 3DS
 =====================================
 
 A port of The Ur-Quan Masters 0.8.0, the open-source version of Star
 Control II, to the Nintendo 3DS. Release {date}.
+https://github.com/Bamboo01/ur-quan-masters-3ds-port
 
-uqm.cia  (the -cia zip)
-    Install it with FBI or another CIA installer; it then starts from the
-    HOME menu. It carries everything: the game data, the 3DO voices and
-    music, and the Precursors' remixes (about 390 MB; installing takes a
-    few minutes). Nothing else needs to go on the SD card, except:
+This zip is the Homebrew Launcher version (uqm.3dsx).
+{install}
+Then start "The Ur-Quan Masters" from the Homebrew Launcher.
 
-uqm.3dsx  (the -3dsx zip)
-    For the Homebrew Launcher: copy the 3ds folder to the root of the SD
-    card. This one does not carry the game data: put the content package
-    (uqm-0.8.0-content.uqm, from The Ur-Quan Masters 0.8.0 on SourceForge,
-    project "sc2") in sdmc:/3ds/uqm/content/packages/, and any add-ons in
-    sdmc:/3ds/uqm/content/addons/.
+(The other download, uqm.cia, is the same game as a HOME menu title with
+everything inside it: install it with FBI instead of using this zip.)
 
-Either way
+Good to know
     - Sound needs the DSP firmware, sdmc:/3ds/dspfirm.cdc (dump it from
       your console with DSP1). Without it the game plays silently.
     - Settings and saved games are kept in sdmc:/3ds/uqm/userdata/.
-    - sdmc:/3ds/uqm/uqm.log tells what happened in the last run.
+    - sdmc:/3ds/uqm/uqm.log tells what happened in the last run; send it
+      along with a bug report.
     - New 3DS recommended: the game uses its extra speed and third core.
+      An Old 3DS should run it, but has not been tested.
 
 Controls: the bottom screen shows them (main menu). In short: A fire /
 select, B special / back, Start game menu (in a campaign battle: escape;
 in a Super Melee battle: quit), Select pause, touch the star map to pick
 a star.
 
-Licenses (see COPYING): the program is free software under the GNU GPL,
-version 2 or later; its source is in the repository this release belongs
-to. The content -- voiceovers, dialogue, graphics, sounds and music -- is
+Licenses (see COPYING.txt): the program is free software under the GNU
+GPL, version 2 or later; its source is in the repository above. The
+content -- voiceovers, dialogue, graphics, sounds and music -- is
 copyright 1992, 1993, 2002 Toys for Bob, Inc. or its respective creators
 (the remixes: the Precursors), and is used under the Creative Commons
 Attribution-NonCommercial-ShareAlike 2.5 license, which also allows it to
-be copied freely as part of a distribution of The Ur-Quan Masters. This
-is a fan port, not made or endorsed by Toys for Bob.
+be copied freely as part of a distribution of The Ur-Quan Masters. Do not
+sell it. The ship descriptions on the ship cards are quoted from the
+original Star Control manuals, which these licenses do not cover. This is
+a fan port, not made or endorsed by Toys for Bob.
 """
+
+INSTALL_FULL = """
+Copy the "3ds" folder in this zip to the root of your SD card (merge it
+with the one already there). That puts the game, its data and the add-ons
+(3DO voices, 3DO music, the Precursors' remixes) in sdmc:/3ds/uqm/.
+"""
+
+INSTALL_BARE = """
+Copy the "3ds" folder in this zip to the root of your SD card (merge it
+with the one already there). This zip does not carry the game data: put
+the content package (uqm-0.8.0-content.uqm, from The Ur-Quan Masters
+0.8.0 on SourceForge, project "sc2") in sdmc:/3ds/uqm/content/packages/,
+and any add-ons in sdmc:/3ds/uqm/content/addons/.
+"""
+
+
+def find_content():
+    """The content package and the add-ons, as (path, name in zip)."""
+    where = os.environ.get('UQM_CONTENT') or os.path.join(ROOT, 'downloads')
+    if os.path.isfile(where):
+        package, where = where, os.path.dirname(where)
+    else:
+        found = sorted(glob.glob(os.path.join(where, 'uqm-*-content.uqm')))
+        if not found:
+            sys.exit('no content package (uqm-*-content.uqm) in %s; run '
+                     'tools/get-content.sh, set UQM_CONTENT, or use '
+                     '--no-content' % where)
+        package = found[-1]
+    files = [(os.path.join(ROOT, 'uqm-0.8.0', 'content', 'version'),
+              '3ds/uqm/content/version'),
+             (package, '3ds/uqm/content/packages/'
+              + os.path.basename(package))]
+    for pattern in ('uqm-*-voice.uqm', 'uqm-*-3domusic.uqm',
+                    'uqm-remix-*.uqm'):
+        for path in sorted(glob.glob(os.path.join(where, pattern))):
+            files.append((path, '3ds/uqm/content/addons/'
+                          + os.path.basename(path)))
+    return files
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--date', default=datetime.date.today().isoformat())
+    ap.add_argument('--no-content', action='store_true',
+                    help='leave the game data out of the 3dsx zip')
     args = ap.parse_args()
 
     cia = os.path.join(ROOT, 'uqm.cia')
@@ -82,23 +135,38 @@ def main():
             sys.exit('build/uqm.elf is a debug build (DEBUG_TOOLS=1); '
                      'build a release first')
 
-    readme = README.format(date=args.date).replace('\n', '\r\n')
+    content = [] if args.no_content else find_content()
+    readme = README.format(
+        date=args.date,
+        install=INSTALL_BARE if args.no_content else INSTALL_FULL)
+    readme = readme.replace('\n', '\r\n')
+
     dist = os.path.join(ROOT, 'dist')
     os.makedirs(dist, exist_ok=True)
     base = 'uqm-0.8.0-3ds-%s' % args.date.replace('-', '')
 
-    for kind, files in (('cia', [(cia, 'uqm.cia')]),
-                        ('3dsx', [(dsx, '3ds/uqm/uqm.3dsx')])):
-        out = os.path.join(dist, '%s-%s.zip' % (base, kind))
-        tmp = out + '.tmp'
-        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
-            for src, name in files:
-                z.write(src, name)
-            z.writestr('README.txt', readme)
-            z.write(copying, 'COPYING.txt')
-        os.replace(tmp, out)
-        print('%s  %.1f MB' % (os.path.relpath(out, ROOT),
-                               os.path.getsize(out) / 1e6))
+    # The title, as it is.
+    out = os.path.join(dist, 'uqm.cia')
+    shutil.copyfile(cia, out + '.tmp')
+    os.replace(out + '.tmp', out)
+    print('%s  %.1f MB' % (os.path.relpath(out, ROOT),
+                           os.path.getsize(out) / 1e6))
+
+    # The Homebrew Launcher zip. The .uqm packs are zips of Ogg files
+    # already: stored, not compressed again.
+    out = os.path.join(dist, '%s-3dsx.zip' % base)
+    with zipfile.ZipFile(out + '.tmp', 'w', zipfile.ZIP_DEFLATED) as z:
+        z.write(dsx, '3ds/uqm/uqm.3dsx')
+        for src, name in content:
+            z.write(src, name, compress_type=zipfile.ZIP_STORED
+                    if name.endswith('.uqm') else zipfile.ZIP_DEFLATED)
+        z.writestr('README.txt', readme)
+        z.write(copying, 'COPYING.txt')
+    os.replace(out + '.tmp', out)
+    print('%s  %.1f MB' % (os.path.relpath(out, ROOT),
+                           os.path.getsize(out) / 1e6))
+    for src, name in content:
+        print('    ' + name)
 
 
 if __name__ == '__main__':
