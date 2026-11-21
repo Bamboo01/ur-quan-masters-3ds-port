@@ -8,7 +8,7 @@ remixes, a bottom screen that is actually useful, and battles drawn at
 
 > **This is a vibecoded project.** Nearly all of the code, tools and
 > documentation were written by an AI coding assistant (Claude, in Claude
-> Code), directed and play-tested by a human on a New 3DS XL and in the
+> Code), directed and play-tested by a human on an OLD 3DS XL and in the
 > Azahar emulator. It works, and a lot of care went into checking it, but
 > the code has not been reviewed line by line by a person. Read it with
 > that in mind, and please report what breaks.
