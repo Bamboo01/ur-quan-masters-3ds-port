@@ -1,0 +1,5069 @@
+--- a/uqm-0.8.0/src/libs/file/dirs.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/file/dirs.c	2026-11-13 23:03:58.346039600 +0800
+@@ -242,6 +242,10 @@
+ {
+ #ifdef WIN32
+ 	return getenv ("HOME");
++#elif defined(UQM_3DS)
++	// [3DS port] No passwd database; "home" is the UQM folder on the SD.
++	const char *home = getenv ("HOME");
++	return home != NULL ? home : "/3ds/uqm";
+ #else
+ 	const char *home;
+ 	struct passwd *pw;
+--- a/uqm-0.8.0/src/libs/graphics/sdl/pure.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/graphics/sdl/pure.c	2026-11-21 17:32:25.396961200 +0800
+@@ -19,6 +19,9 @@
+ #include "libs/graphics/bbox.h"
+ #include "scalers.h"
+ #include "libs/log.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ #if SDL_MAJOR_VERSION == 1
+ 
+@@ -140,8 +143,12 @@
+ 
+ 	/* We'll ask for a 32bpp frame, but it doesn't really matter, because we've set
+ 	   SDL_ANYFORMAT */
+-	SDL_Video = SDL_SetVideoMode (ScreenWidthActual, ScreenHeightActual, 
++	SDL_Video = SDL_SetVideoMode (ScreenWidthActual, ScreenHeightActual,
+ 		32, videomode_flags);
++#ifdef UQM_3DS
++	// [3DS port] See UQM3DS_PresentTop().
++	UQM3DS_PresentAfterModeSet ();
++#endif
+ 
+ 	if (SDL_Video == NULL)
+ 	{
+@@ -390,8 +397,16 @@
+ static void
+ TFB_Pure_Unscaled_Postprocess (void)
+ {
++#ifdef UQM_3DS
++	// [3DS port] Not through SDL, whose 3DS version shows the picture from
++	// a thread of its own that uses the GPU at the same time as this one
++	// (see platform/3ds/present.c).
++	UQM3DS_PresentTop (SDL_Video->pixels, SDL_Video->pitch, ScreenWidth,
++			ScreenHeight, (GfxFlags & TFB_GFXFLAGS_FULLSCREEN) != 0);
++#else
+ 	SDL_UpdateRect (SDL_Video, updated.x, updated.y,
+ 			updated.w, updated.h);
++#endif
+ }
+ 
+ static void
+--- a/uqm-0.8.0/src/libs/graphics/sdl/sdl1_common.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/graphics/sdl/sdl1_common.c	2026-11-21 16:10:45.497030600 +0800
+@@ -33,6 +33,9 @@
+ #include "libs/log.h"
+ #include "libs/memlib.h"
+ #include "libs/vidlib.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ #if SDL_MAJOR_VERSION == 1
+ 
+@@ -69,6 +72,15 @@
+ static void
+ TFB_PreQuit (void)
+ {
++#ifdef UQM_3DS
++	// [3DS port] Stopping before the video mode is set (at a fatal error
++	// in startup) would crash in devkitPro's SDL_Quit().
++	if (SDL_GetVideoSurface () == NULL)
++	{
++		UQM3DS_VideoQuitEarly ();
++		return;
++	}
++#endif
+ 	SDL_Quit ();
+ }
+ 
+--- a/uqm-0.8.0/src/libs/graphics/sdl/sdl_common.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/graphics/sdl/sdl_common.c	2026-11-21 03:29:00.174727300 +0800
+@@ -33,6 +33,9 @@
+ #include "libs/log.h"
+ #include "libs/memlib.h"
+ #include "libs/vidlib.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ SDL_Surface *SDL_Screen;
+ SDL_Surface *TransitionScreen;
+@@ -88,8 +91,14 @@
+ 	SDL_WM_SetCaption (caption, NULL);
+ #endif
+ 
++#ifdef UQM_3DS
++	// [3DS port] There is no pointer; SDL would draw its arrow cursor
++	// into the picture wherever the stylus last touched.
++	SDL_ShowCursor (SDL_DISABLE);
++#else
+ 	if (flags & TFB_GFXFLAGS_FULLSCREEN)
+ 		SDL_ShowCursor (SDL_DISABLE);
++#endif
+ 
+ 	Init_DrawCommandQueue ();
+ 
+@@ -123,6 +132,22 @@
+ 
+ 	while (SDL_PollEvent (&Event) > 0)
+ 	{
++#ifdef UQM_3DS
++		/* [3DS port] SDL reports the touch screen as a mouse. UQM has no
++		 * mouse support (the main menu even answers a click with a
++		 * "mouse not supported" box); the stylus drives the bottom
++		 * screen instead. */
++		if (Event.type == SDL_MOUSEBUTTONDOWN
++				|| Event.type == SDL_MOUSEBUTTONUP)
++		{
++			if (Event.button.button == SDL_BUTTON_LEFT)
++				UQM3DS_TouchEvent (Event.button.x, Event.button.y,
++						Event.type == SDL_MOUSEBUTTONDOWN);
++			continue;
++		}
++		if (Event.type == SDL_MOUSEMOTION)
++			continue;
++#endif
+ 		/* Run through the InputEvent filter. */
+ 		ProcessInputEvent (&Event);
+ 		/* Handle graphics and exposure events. */
+@@ -196,6 +221,9 @@
+ 			fade_amount == 255 && transition_amount == 255 &&
+ 			last_fade_amount == 255 && last_transition_amount == 255)
+ 		return;
++#ifdef UQM3DS_DEBUG_TOOLS
++	++UQM3DS_framesShown;
++#endif
+ 
+ 	if (force_full_redraw == TFB_REDRAW_NO &&
+ 			(fade_amount != 255 || transition_amount != 255 ||
+@@ -239,6 +267,9 @@
+ 	}
+ 
+ 	graphics_backend->postprocess ();
++#ifdef UQM3DS_DEBUG_TOOLS
++	UQM3DS_BurstFrame (SDL_GetVideoSurface ());
++#endif
+ }
+ 
+ /* Probably ought to clean this away at some point. */
+--- a/uqm-0.8.0/src/libs/input/sdl/input.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/input/sdl/input.c	2026-11-21 00:00:28.206545800 +0800
+@@ -29,6 +29,9 @@
+ #include "libs/log.h"
+ #include "libs/reslib.h"
+ #include "options.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ 
+ #define KBDBUFSIZE (1 << 8)
+@@ -336,6 +339,22 @@
+ 	return lastchar;
+ }	
+ 
++#ifdef UQM_3DS
++// [3DS port] A character from the bottom screen's keyboard, put where a
++// key typed on a real keyboard would put it. Only the game thread uses
++// this; the 3DS has no keyboard to add to the buffer from elsewhere.
++void
++UQM3DS_PushCharacter (unsigned int ch)
++{
++	const int newtail = (kbdtail + 1) & (KBDBUFSIZE - 1);
++
++	if (!in_character_mode || ch == 0 || newtail == kbdhead)
++		return;
++	kbdbuf[kbdtail] = (UniChar) ch;
++	kbdtail = newtail;
++}
++#endif
++
+ volatile int MouseButtonDown = 0;
+ 
+ static void
+--- a/uqm-0.8.0/src/libs/log/msgbox_stub.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/log/msgbox_stub.c	2026-11-21 16:10:52.428369000 +0800
+@@ -16,19 +16,30 @@
+ 
+ #include "msgbox.h"
+ #include "loginternal.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ void
+ log_displayBox (const /*UTF-8*/char *title, int isError,
+ 		const /*UTF-8*/char *msg)
+ {
++#ifdef UQM_3DS
++	// [3DS port] Shown on the top screen. This is how a fatal error at
++	// startup (no game data, say) reaches the player; the log also has it.
++	fprintf (streamOut, "%s\n", msg);
++	UQM3DS_ShowMessage (title, msg);
++	(void)isError;
++#else
+ 	// We do not know how to display a box. Perhaps it's done with a
+ 	// hefty dose of pixie dust, or perhaps with a hammer and nails.
+ 	// So just inform the user of our predicament
+ 	fprintf (streamOut, "Do not know how to display %s box\n",
+ 			isError ? "an error" : "a");
+-	
++
+ 	// Suppress the compiler warnings in any case.
+ 	(void)title;
+ 	(void)msg;
++#endif
+ }
+ 
+--- a/uqm-0.8.0/src/libs/log/uqmlog.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/log/uqmlog.c	2026-11-21 21:44:59.137486200 +0800
+@@ -24,6 +24,9 @@
+ #include <signal.h>
+ #include <errno.h>
+ #include "libs/threadlib.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ #ifndef MAX_LOG_ENTRY_SIZE
+ #	define MAX_LOG_ENTRY_SIZE 256
+@@ -190,7 +193,14 @@
+ 	
+ 	if ((int)level <= maxStreamLevel)
+ 	{
++#ifdef UQM_3DS
++		// [3DS port] One line at a time: threads on two cores log.
++		UQM3DS_LogLock ();
++		fprintf (streamOut, "%s\n", full_msg);
++		UQM3DS_LogUnlock ();
++#else
+ 		fprintf (streamOut, "%s\n", full_msg);
++#endif
+ 	}
+ 
+ 	if ((int)level <= maxLevel)
+@@ -226,7 +236,14 @@
+ 	
+ 	if ((int)level <= maxStreamLevel)
+ 	{
++#ifdef UQM_3DS
++		// [3DS port] One line at a time: threads on two cores log.
++		UQM3DS_LogLock ();
+ 		fprintf (streamOut, "%s\n", full_msg);
++		UQM3DS_LogUnlock ();
++#else
++		fprintf (streamOut, "%s\n", full_msg);
++#endif
+ 	}
+ 
+ 	if ((int)level <= maxLevel)
+--- a/uqm-0.8.0/src/libs/network/connect/connect.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/connect/connect.c	2026-11-20 02:38:10.968785800 +0800
+@@ -259,9 +259,22 @@
+ 
+ 	switch (errno) {
+ 		case EINPROGRESS:
++#ifdef UQM_3DS
++		// [3DS port] The system's socket service reports a non-blocking
++		// connect() that is under way as "would block".
++		case EWOULDBLOCK:
++#	if EAGAIN != EWOULDBLOCK
++		case EAGAIN:
++#	endif
++		case EALREADY:
++#endif
+ 			// Connection in progress; wait for the write callback.
+ 			return sock;
+ 	}
++#ifdef UQM_3DS
++	log_add(log_Warning, "connect() failed at once: %s (%d).",
++			strerror(errno), errno);
++#endif
+ 
+ 	// Connection failed immediately. This is just for one of the addresses,
+ 	// so this does not have to be final.
+--- a/uqm-0.8.0/src/libs/network/netmanager/netmanager_bsd.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/netmanager/netmanager_bsd.c	2026-11-20 03:26:29.050527100 +0800
+@@ -30,9 +30,17 @@
+ #include <errno.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef UQM_3DS
++#	include <poll.h>
++#	include <unistd.h>
++#endif
+ 
+ #include "netmanager_common.ci"
+ #include "ndindex.ci"
++#ifdef UQM_3DS
++#	include "netlocal.h"
++extern void Lobby3DS_pump(void);
++#endif
+ 
+ 
+ // INV: The following sets only contain sockets present in the netDescriptor
+@@ -123,6 +131,120 @@
+ 	FD_CLR(nd->socket->fd, &exceptionSet);
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] select() for the 3DS. libctru's own select() is a thin
++// wrapper around poll(), and fails with EINVAL when no descriptor is
++// being waited for, instead of just sleeping; UQM calls it that way on
++// every frame of the Super Melee setup screen, and whenever nothing is
++// connected yet. Errors and hang-ups are also reported as writability, so
++// that a failed non-blocking connect() wakes its write callback up, as it
++// does on other systems.
++static int
++select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
++		struct timeval *timeout) {
++#define MAX_POLL_FDS 16
++	struct pollfd fds[MAX_POLL_FDS];
++	int numFds = 0;
++	int timeoutMs = (int) (timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
++	int i, j;
++	int pollResult;
++	int result = 0;
++	const int streamFd = SOCKET_3DS_STREAM_FD;
++
++	// This runs on every frame of the Super Melee screens, which makes
++	// it the place to keep a hosted game announced (platform/3ds/lobby.c).
++	Lobby3DS_pump();
++
++	// The local wireless stream is not a file descriptor poll() knows.
++	if (streamFd < nfds && (FD_ISSET(streamFd, readfds)
++			|| FD_ISSET(streamFd, writefds)
++			|| FD_ISSET(streamFd, exceptfds))) {
++		const int state = UQM3DS_Stream_Poll();
++		bool found = false;
++
++		if (FD_ISSET(streamFd, readfds)) {
++			if (state & UQM3DS_STREAM_READABLE)
++				found = true;
++			else
++				FD_CLR(streamFd, readfds);
++		}
++		if (FD_ISSET(streamFd, writefds)) {
++			if (state & UQM3DS_STREAM_WRITABLE)
++				found = true;
++			else
++				FD_CLR(streamFd, writefds);
++		}
++		FD_CLR(streamFd, exceptfds);
++		if (found) {
++			result++;
++			timeoutMs = 0;
++		}
++	}
++
++	for (i = 0; i < nfds && numFds < MAX_POLL_FDS; i++) {
++		short events = 0;
++		bool wanted = false;
++		if (i == streamFd)
++			continue;
++		if (FD_ISSET(i, readfds)) {
++			events |= POLLIN;
++			wanted = true;
++		}
++		if (FD_ISSET(i, writefds)) {
++			events |= POLLOUT;
++			wanted = true;
++		}
++		if (FD_ISSET(i, exceptfds))
++			wanted = true;
++		if (!wanted)
++			continue;
++		fds[numFds].fd = i;
++		fds[numFds].events = events;
++		fds[numFds].revents = 0;
++		numFds++;
++	}
++
++	if (numFds == 0) {
++		if (timeoutMs > 0)
++			usleep(timeoutMs * 1000);
++		return result;
++	}
++
++	pollResult = poll(fds, numFds, timeoutMs);
++	if (pollResult < 0)
++		return -1;
++
++	for (j = 0; j < numFds; j++) {
++		const short revents = fds[j].revents;
++		bool found = false;
++		i = fds[j].fd;
++
++		if (FD_ISSET(i, readfds)) {
++			if (revents & (POLLIN | POLLHUP))
++				found = true;
++			else
++				FD_CLR(i, readfds);
++		}
++		if (FD_ISSET(i, writefds)) {
++			if (revents & (POLLOUT | POLLHUP | POLLERR))
++				found = true;
++			else
++				FD_CLR(i, writefds);
++		}
++		if (FD_ISSET(i, exceptfds)) {
++			if (revents & POLLERR)
++				found = true;
++			else
++				FD_CLR(i, exceptfds);
++		}
++		if (found)
++			result++;
++	}
++	return result;
++}
++#	define select select3DS
++#endif  /* UQM_3DS */
++
+ // This function may be called again from inside a callback function
+ // triggered by this function. BUG: This may result in callbacks being
+ // called multiple times.
+--- a/uqm-0.8.0/src/libs/network/network_bsd.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/network_bsd.c	2026-11-20 02:26:37.775546800 +0800
+@@ -18,13 +18,26 @@
+ 
+ #include "network.h"
+ 
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
++
+ void
+ Network_init(void) {
++#ifdef UQM_3DS
++	// [3DS port] The socket service has to be started by hand.
++	UQM3DS_NetInit ();
++#else
+ 	// Nothing to do.
++#endif
+ }
+ 
+ void
+ Network_uninit(void) {
++#ifdef UQM_3DS
++	UQM3DS_NetExit ();
++#else
+ 	// Nothing to do.
++#endif
+ }
+ 
+--- a/uqm-0.8.0/src/libs/network/socket/socket.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/socket/socket.h	2026-11-20 03:27:26.476599500 +0800
+@@ -71,6 +71,15 @@
+ #ifdef SOCKET_INTERNAL
+ Socket *Socket_openNative(int domain, int type, int protocol);
+ #endif
++#ifdef UQM_3DS
++#	include <sys/select.h>
++// [3DS port] A socket standing for the local wireless stream (platform/
++// 3ds/netlocal.c), already connected. It has a file descriptor number
++// no real socket gets, so that it fits in the fd_sets of the network
++// manager; reading, writing and closing it go to the stream.
++#	define SOCKET_3DS_STREAM_FD (FD_SETSIZE - 1)
++Socket *Socket_open3DSStream(void);
++#endif
+ int Socket_close(Socket *sock);
+ 
+ int Socket_connect(Socket *sock, const struct sockaddr *addr,
+--- a/uqm-0.8.0/src/libs/network/socket/socket_bsd.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/socket/socket_bsd.c	2026-11-20 03:26:29.035861500 +0800
+@@ -34,10 +34,21 @@
+ #	include <netinet/in_systm.h>
+ #	include <netinet/in.h>
+ #endif
++#ifdef UQM_3DS
++/* [3DS port] libctru has no <netinet/ip.h>; IP_TOS is in <netinet/in.h>. */
++#	include <netinet/in.h>
++#	ifndef IPTOS_LOWDELAY
++#		define IPTOS_LOWDELAY 0x10
++#	endif
++#else
+ #include <netinet/ip.h>
++#endif
+ #include <netinet/tcp.h>
+ #include <unistd.h>
+ #include <fcntl.h>
++#ifdef UQM_3DS
++#	include "netlocal.h"
++#endif
+ 
+ 
+ static Socket *
+@@ -66,10 +77,33 @@
+ 	return result;
+ }
+ 
++#ifdef UQM_3DS
++Socket *
++Socket_open3DSStream(void) {
++	Socket *result = Socket_alloc();
++	result->fd = SOCKET_3DS_STREAM_FD;
++	return result;
++}
++
++static inline bool
++is3DSStream(const Socket *sock) {
++	return sock->fd == SOCKET_3DS_STREAM_FD;
++}
++#endif
++
+ int
+ Socket_close(Socket *sock) {
+ 	int closeResult;
+ 
++#ifdef UQM_3DS
++	if (is3DSStream(sock)) {
++		// [3DS port] Closing the stream ends the local wireless game.
++		UQM3DS_Local_Shutdown();
++		Socket_free(sock);
++		return 0;
++	}
++#endif
++
+ 	do {
+ 		closeResult = close(sock->fd);
+ 		if (closeResult == 0) {
+@@ -126,6 +160,10 @@
+ 
+ ssize_t
+ Socket_send(Socket *sock, const void *buf, size_t len, int flags) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return UQM3DS_Stream_Send(buf, (int) len);
++#endif
+ 	return send(sock->fd, buf, len, flags);
+ }
+ 
+@@ -137,6 +175,10 @@
+ 
+ ssize_t
+ Socket_recv(Socket *sock, void *buf, size_t len, int flags) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return UQM3DS_Stream_Recv(buf, (int) len);
++#endif
+ 	return recv(sock->fd, buf, len, flags);
+ }
+ 
+@@ -148,6 +190,10 @@
+ 
+ int
+ Socket_setNonBlocking(Socket *sock) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return 0;  // [3DS port] Nothing to set on the stream.
++#endif
+ 	int flags;
+ 
+ 	flags = fcntl(sock->fd, F_GETFL);
+@@ -172,6 +218,10 @@
+ 
+ int
+ Socket_setReuseAddr(Socket *sock) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return 0;  // [3DS port] Nothing to set on the stream.
++#endif
+ 	int flag = 1;
+ 
+ 	if (setsockopt(sock->fd, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof flag)
+@@ -189,6 +239,10 @@
+ // once.
+ int
+ Socket_setNodelay(Socket *sock) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return 0;  // [3DS port] Nothing to set on the stream.
++#endif
+ 	int flag = 1;
+ 
+ 	if (setsockopt(sock->fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof flag)
+@@ -208,6 +262,10 @@
+ // IPTOS_RELIABILITY, or IPTOS_MINCOST.
+ int
+ Socket_setTOS(Socket *sock, int tos) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return 0;  // [3DS port] Nothing to set on the stream.
++#endif
+ 	if (setsockopt(sock->fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos) == -1) {
+ #ifdef DEBUG
+ 		int savedErrno = errno;
+@@ -238,6 +296,10 @@
+ 
+ int
+ Socket_setInlineOOB(Socket *sock) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock))
++		return 0;  // [3DS port] Nothing to set on the stream.
++#endif
+ 	int flag = 1;
+ 
+ 	if (setsockopt(sock->fd, SOL_SOCKET, SO_OOBINLINE, &flag, sizeof flag)
+@@ -255,6 +317,13 @@
+ Socket_setKeepAlive(Socket *sock) {
+ 	int flag = 1;
+ 
++#if defined(UQM_3DS) && !defined(SO_KEEPALIVE)
++	/* [3DS port] libctru has no SO_KEEPALIVE; the callers treat
++	 * keep-alive as optional. */
++	(void) sock;
++	(void) flag;
++	return 0;
++#else
+ 	if (setsockopt(sock->fd, IPPROTO_TCP, SO_KEEPALIVE, &flag, sizeof flag)
+ 			== -1) {
+ 		int savedErrno = errno;
+@@ -264,10 +333,17 @@
+ 		return -1;
+ 	}
+ 	return 0;
++#endif
+ }
+ 
+ int
+ Socket_getError(Socket *sock, int *err) {
++#ifdef UQM_3DS
++	if (is3DSStream(sock)) {
++		*err = 0;
++		return 0;
++	}
++#endif
+ 	socklen_t errLen = sizeof(*err);
+ 
+ 	if (getsockopt(sock->fd, SOL_SOCKET, SO_ERROR, err, &errLen) == -1) {
+--- a/uqm-0.8.0/src/libs/resource/getres.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/resource/getres.c	2026-11-21 20:43:02.623615900 +0800
+@@ -22,6 +22,10 @@
+ #include "libs/memlib.h"
+ #include "libs/log.h"
+ #include "libs/uio/charhashtable.h"
++#ifdef UQM_3DS
++	/* [3DS port] load timing */
++#	include "uqm3ds.h"
++#endif
+ 
+ const char *_cur_resfile_name;
+ // When a file is being loaded, _cur_resfile_name is set to its name.
+@@ -36,7 +40,32 @@
+ void
+ loadResourceDesc (ResourceDesc *desc)
+ {
++#ifdef UQM_3DS
++	/* [3DS port] Log slow resource loads, with the file-system requests
++	 * they made: debug builds every load of 20 ms or more, others the
++	 * first 60 of 150 ms or more. (The requests of other threads in the
++	 * meantime are counted too.) */
++	static int logged;
++	unsigned int start = UQM3DS_Millis ();
++	unsigned int calls = UQM3DS_ioCalls;
++	unsigned int bytes = UQM3DS_ioBytes;
++	unsigned int us = UQM3DS_ioUs;
+ 	desc->vtable->loadFun (desc->fname, &desc->resdata);
++	{
++		unsigned int ms = UQM3DS_Millis () - start;
++#	ifdef UQM3DS_DEBUG_TOOLS
++		if (ms >= 20)
++#	else
++		if (ms >= 150 && logged < 60 && ++logged)
++#	endif
++			log_add (log_Info, "[3ds] t=%u load %u ms (files: %u reads, "
++					"%u KB, %u ms): %s", start, ms,
++					UQM3DS_ioCalls - calls, (UQM3DS_ioBytes - bytes) / 1024,
++					(UQM3DS_ioUs - us) / 1000, desc->fname);
++	}
++#else
++	desc->vtable->loadFun (desc->fname, &desc->resdata);
++#endif
+ }
+ 
+ void *
+--- a/uqm-0.8.0/src/libs/sound/audiocore.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/audiocore.c	2026-11-13 23:09:09.859017800 +0800
+@@ -69,6 +69,17 @@
+ 		ret = noSound_Init (&audiodrv, flags);
+ #endif
+ 
++#ifdef UQM_3DS
++	// [3DS port] SDL's NDSP audio fails without a DSP firmware dump
++	// (sdmc:/3ds/dspfirm.cdc). Run silently instead of exiting.
++	if (ret != 0 && driver != audio_DRIVER_NOSOUND)
++	{
++		log_add (log_Error, "Sound driver initialization failed; "
++				"continuing without sound. (Is /3ds/dspfirm.cdc present?)");
++		ret = noSound_Init (&audiodrv, flags);
++	}
++#endif
++
+ 	if (ret != 0)
+ 	{
+ 		log_add (log_Fatal, "Sound driver initialization failed.\n"
+--- a/uqm-0.8.0/src/libs/sound/decoders/modaud.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/decoders/modaud.c	2026-11-21 21:44:37.708944700 +0800
+@@ -257,6 +257,14 @@
+     MikMod_RegisterDriver (&moda_mmout_drv);
+     MikMod_RegisterAllLoaders ();
+ 
++#ifdef UQM_3DS
++	// [3DS port] High quality is played as medium: MikMod's high-quality
++	// mixer, with reverb and surround, cost a 3DS about 17 ms for every
++	// 23 ms of music (the PC music, and the ships' victory tunes), more
++	// than a game can spare. Medium still interpolates, at 44.1 kHz.
++	if (flags & audio_QUALITY_HIGH)
++		flags = (flags & ~audio_QUALITY_HIGH) | audio_QUALITY_MEDIUM;
++#endif
+ 	if (flags & audio_QUALITY_HIGH)
+ 	{
+ 		md_mode = DMODE_HQMIXER|DMODE_STEREO|DMODE_16BITS|DMODE_INTERP|DMODE_SURROUND;
+--- a/uqm-0.8.0/src/libs/sound/decoders/oggaud.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/decoders/oggaud.c	2026-11-13 23:03:27.808726700 +0800
+@@ -269,9 +269,11 @@
+ 	TFB_OggSoundDecoder* ova = (TFB_OggSoundDecoder*) This;
+ 	// this is the closest to a frame there is in ogg vorbis stream
+ 	// doesn't seem to be a func to retrive it
+-#ifdef OVCODEC_TREMOR
++#if defined(OVCODEC_TREMOR) && !defined(UQM_3DS)
+ 	return ova->vf.os->pageno;
+ #else
++	// [3DS port] devkitPro's libvorbisidec (Tremor 1.2.x) embeds
++	// ogg_stream_state in OggVorbis_File like libvorbisfile does.
+ 	return ova->vf.os.pageno;
+ #endif  /* OVCODEC_TREMOR */
+ }
+--- a/uqm-0.8.0/src/libs/sound/music.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/music.c	2026-11-21 22:23:52.898263600 +0800
+@@ -22,6 +22,24 @@
+ #include "libs/reslib.h"
+ #include "libs/log.h"
+ #include "libs/memlib.h"
++#ifdef UQM_3DS
++	// [3DS port] Modules played by the DSP (platform/3ds/moddsp.h): every
++	// module the music system loads is also handed to the DSP player,
++	// which plays it in MikMod's place when it is played as music. (As
++	// speech, snd_PlaySpeech(), it still streams through MikMod.)
++#	include "moddsp.h"
++#	include "uqm3ds.h"
++#	include <stdio.h>
++
++static BOOLEAN musicOnDsp;
++		// the current music is a module the DSP plays
++
++static float
++musicGain (void)
++{
++	return (musicVolume / (float)MAX_VOLUME) * musicVolumeScale;
++}
++#endif
+ 
+ 
+ static MUSIC_REF curMusicRef;
+@@ -34,6 +52,26 @@
+ 
+ 	if (pmus)
+ 	{
++#ifdef UQM_3DS
++		if (UQM3DS_ModHas (*pmus))
++		{
++			LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
++			StopStream (MUSIC_SOURCE);
++			UnlockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
++			UQM3DS_ModSetVolume (musicGain ());
++			musicOnDsp = UQM3DS_ModPlay (*pmus, Continuous);
++			if (musicOnDsp)
++			{
++				curMusicRef = MusicRef;
++				return;
++			}
++		}
++		else if (musicOnDsp)
++		{
++			UQM3DS_ModStop ();
++			musicOnDsp = FALSE;
++		}
++#endif
+ 		LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+ 		// Always scope the music data, we may need it
+ 		PlayStream ((*pmus), MUSIC_SOURCE, Continuous, true, true);
+@@ -50,6 +88,13 @@
+ {
+ 	if (MusicRef == curMusicRef || MusicRef == (MUSIC_REF)~0)
+ 	{
++#ifdef UQM_3DS
++		if (musicOnDsp)
++		{
++			UQM3DS_ModStop ();
++			musicOnDsp = FALSE;
++		}
++#endif
+ 		LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+ 		StopStream (MUSIC_SOURCE);
+ 		UnlockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+@@ -65,6 +110,11 @@
+ 	{
+ 		BOOLEAN playing;
+ 
++#ifdef UQM_3DS
++		if (musicOnDsp)
++			return UQM3DS_ModPlaying () ? TRUE : FALSE;
++#endif
++
+ 		LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+ 		playing = PlayingStream (MUSIC_SOURCE);
+ 		UnlockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+@@ -91,6 +141,10 @@
+ {	
+ 	if (MusicRef == curMusicRef || MusicRef == (MUSIC_REF)~0)
+ 	{
++#ifdef UQM_3DS
++		if (musicOnDsp)
++			UQM3DS_ModPause ();
++#endif
+ 		LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+ 		PauseStream (MUSIC_SOURCE);
+ 		UnlockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+@@ -102,6 +156,10 @@
+ {
+ 	if (MusicRef == curMusicRef || MusicRef == (MUSIC_REF)~0)
+ 	{
++#ifdef UQM_3DS
++		if (musicOnDsp)
++			UQM3DS_ModResume ();
++#endif
+ 		LockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+ 		ResumeStream (MUSIC_SOURCE);
+ 		UnlockMutex (soundSource[MUSIC_SOURCE].stream_mutex);
+@@ -149,6 +207,9 @@
+ 	float f = (Volume / (float)MAX_VOLUME) * musicVolumeScale;
+ 	musicVolume = Volume;
+ 	audio_Sourcef (soundSource[MUSIC_SOURCE].handle, audio_GAIN, f);
++#ifdef UQM_3DS
++	UQM3DS_ModSetVolume (f);
++#endif
+ }
+ 
+ char*
+@@ -159,6 +220,66 @@
+ 	return fileName;
+ }
+ 
++#if defined(UQM_3DS) && defined(UQM3DS_DEBUG_TOOLS)
++// [3DS port] Debug builds: if /3ds/uqm/moddump.txt lists modules ("<file>
++// <seconds>" a line), decodes each once with MikMod, as the game would,
++// and writes what it makes to /3ds/uqm/<name>.raw (16-bit stereo at the
++// decoder's rate): what tools/modtest compares the DSP player with.
++static void
++dumpModules (void)
++{
++	static int done;
++	FILE *list;
++	char line[256];
++
++	if (done)
++		return;
++	done = 1;
++	list = fopen (UQM3DS_ROOT "/moddump.txt", "r");
++	if (list == NULL)
++		return;
++	while (fgets (line, sizeof line, list))
++	{
++		char name[200], path[300];
++		float seconds = 10.0f;
++		TFB_SoundDecoder *d;
++		FILE *out;
++		const char *base;
++		unsigned long want, got = 0;
++
++		if (sscanf (line, "%199s %f", name, &seconds) < 1)
++			continue;
++		d = SoundDecoder_Load (contentDir, name, 4096, 0, 0);
++		if (d == NULL)
++		{
++			log_add (log_Warning, "[3ds] moddump: cannot load %s", name);
++			continue;
++		}
++		base = strrchr (name, '/');
++		base = base ? base + 1 : name;
++		snprintf (path, sizeof path, UQM3DS_ROOT "/%s.raw", base);
++		out = fopen (path, "wb");
++		want = (unsigned long) (seconds * d->frequency * 4);
++		while (out != NULL && got < want)
++		{
++			uint32 n = SoundDecoder_Decode (d);
++			if (n == 0)
++				break;
++			fwrite (d->buffer, 1, n, out);
++			got += n;
++			if (d->error != SOUNDDECODER_OK)
++				break;
++		}
++		if (out != NULL)
++			fclose (out);
++		log_add (log_Info, "[3ds] moddump: %s, %lu bytes at %d Hz, "
++				"format %x", name, got, d->frequency, d->format);
++		SoundDecoder_Free (d);
++	}
++	fclose (list);
++}
++#endif
++
+ void *
+ _GetMusicData (uio_Stream *fp, DWORD length)
+ {
+@@ -196,6 +317,24 @@
+ 		SoundDecoder_GetName (sample->decoder),
+ 		sample->decoder->frequency, sample->decoder->format);
+ 
++#ifdef UQM_3DS
++	if (optDspMusic && fp != NULL && length > 0
++			&& strcmp (SoundDecoder_GetName (decoder), "MikMod") == 0)
++	{	// The same file again, for the DSP player.
++		void *data = HMalloc (length);
++		if (data != NULL)
++		{
++			if (ReadResFile (data, 1, length, fp) == length
++					&& UQM3DS_ModAttach (sample, data, length))
++				log_add (log_Info, "    and on the DSP");
++			HFree (data);
++		}
++	}
++#	ifdef UQM3DS_DEBUG_TOOLS
++	dumpModules ();
++#	endif
++#endif
++
+ 	(void) fp;  /* satisfy compiler (unused parameter) */
+ 	(void) length;  /* satisfy compiler (unused parameter) */
+ 	return (h);
+@@ -212,6 +351,15 @@
+ 
+ 	sample = *pmus;
+ 	assert (sample != 0);
++#ifdef UQM_3DS
++	if (UQM3DS_ModHas (sample))
++	{
++		if (musicOnDsp && curMusicRef && *(TFB_SoundSample **)curMusicRef
++				== sample)
++			musicOnDsp = FALSE;
++		UQM3DS_ModDetach (sample);
++	}
++#endif
+ 	if (sample->decoder)
+ 	{
+ 		TFB_SoundDecoder *decoder = sample->decoder;
+--- a/uqm-0.8.0/src/libs/sound/sndintrn.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/sndintrn.h	2026-11-21 22:31:17.988639000 +0800
+@@ -69,6 +69,16 @@
+ 	uint32 sbuf_tail;
+ 	uint32 sbuf_head;
+ 	uint32 sbuf_lasttime;    // timestamp of the first queued buffer
++#ifdef UQM_3DS
++	// [3DS port] The stream's buffers from this one on have not been
++	// queued yet: PlayStream() fills only the first few, and the decoder
++	// thread the rest (stream.c).
++	uint32 pending_next;
++	// [3DS port] Time spent decoding, and what it made, since the last
++	// note of it in the log (stream.c).
++	uint32 decodeUs;
++	uint32 decodedBytes;
++#endif
+ } TFB_SoundSource;
+ 
+ extern TFB_SoundSource soundSource[];
+--- a/uqm-0.8.0/src/libs/sound/stream.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/stream.c	2026-11-21 22:33:16.835213500 +0800
+@@ -25,6 +25,64 @@
+ #include "libs/threadlib.h"
+ #include "libs/log.h"
+ #include "libs/memlib.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#	include "moddsp.h"
++
++// [3DS port] The decoder thread. On a New 3DS it runs on a core of its
++// own (UQM3DS_StartCoreThread()), beside the game instead of taking turns
++// with it: decoding music is heavy for a 3DS (an Ogg Vorbis track, and
++// MikMod modules more so), and on the game's core the decoder, which has
++// to outrank the game to keep the sound going, could leave the game next
++// to no time at all. Without a core of its own (an Old 3DS) it is the
++// task upstream makes.
++static int decoderOnCore;
++static volatile int decoderExit;
++
++// [3DS port] What decoding costs, in the log: for each stream, every 10
++// seconds of sound decoded, the time it took a second of sound (the first
++// 40 times).
++static uint32
++timedDecode (TFB_SoundSource *source, TFB_SoundDecoder *decoder)
++{
++	static int noted;
++	const unsigned int t0 = UQM3DS_Micros ();
++	const uint32 n = SoundDecoder_Decode (decoder);
++	const uint32 perSecond = decoder->frequency * decoder->bytes_per_samp;
++
++	source->decodeUs += UQM3DS_Micros () - t0;
++	source->decodedBytes += n;
++	if (perSecond > 0 && source->decodedBytes >= 10 * perSecond)
++	{
++		if (noted < 40)
++		{
++			++noted;
++			log_add (log_Info, "[3ds] decoding %s (%s): %u ms for each "
++					"second of sound", decoder->filename ? decoder->filename
++					: "a stream", SoundDecoder_GetName (decoder),
++					(unsigned) (source->decodeUs / 1000
++					* perSecond / source->decodedBytes));
++		}
++		source->decodeUs = 0;
++		source->decodedBytes = 0;
++	}
++	return n;
++}
++
++// [3DS port] With the decoder on a core of its own, PlayStream() decodes
++// this many buffers before it returns, and the decoder thread fills the
++// rest of a stream's buffers, one a pass (process_stream()). Upstream
++// fills them all at once: 64 for music, about a second and a half of it,
++// which on a 3DS held the game up for a noticeable moment every time a
++// piece of music (or a victory tune) started. 8 is about 0.2 s of music:
++// enough for the decoder thread to wake up (IDLE_WAIT) and take over.
++// (On the game's core, filling them as fast as it could kept the game
++// from running; there PlayStream() fills them all, as upstream.)
++#define PREFILL_BUFFERS 8
++// How long the decoder thread sleeps when nothing is playing (upstream:
++// 1/10 s, longer than 8 buffers last).
++#define IDLE_WAIT (ONE_SECOND / 50)
++#endif
+ 
+ 
+ static Task decoderTask;
+@@ -46,6 +104,10 @@
+ 	uint32 i;
+ 	sint32 offset;
+ 	TFB_SoundDecoder *decoder;
++#ifdef UQM_3DS
++	uint32 prefill;
++	const unsigned int startMs = UQM3DS_Millis ();
++#endif
+ 
+ 	if (!sample)
+ 		return;
+@@ -78,11 +140,23 @@
+ 		soundSource[source].sbuffer = HCalloc (soundSource[source].sbuf_size);
+ 	}
+ 
++#ifdef UQM_3DS
++	prefill = sample->num_buffers;
++	if (decoderOnCore && prefill > PREFILL_BUFFERS)
++		prefill = PREFILL_BUFFERS;
++	soundSource[source].pending_next = sample->num_buffers;
++	for (i = 0; i < prefill; ++i)
++#else
+ 	for (i = 0; i < sample->num_buffers; ++i)
++#endif
+ 	{
+ 		uint32 decoded_bytes;
+ 
++#ifdef UQM_3DS
++		decoded_bytes = timedDecode (&soundSource[source], decoder);
++#else
+ 		decoded_bytes = SoundDecoder_Decode (decoder);
++#endif
+ #if 0		
+ 		log_add (log_Debug, "PlayStream(): source:%d filename:%s start:%d "
+ 				"position:%d bytes:%d\n",
+@@ -118,6 +192,15 @@
+ 		}
+ 	}
+ 
++#ifdef UQM_3DS
++	if (i == prefill)
++	{	// Stopped only for having filled the first few: the decoder
++		// thread goes on from here.
++		soundSource[source].pending_next = prefill;
++		soundSource[source].last_q_buf = sample->buffer[prefill - 1];
++	}
++#endif
++
+ 	soundSource[source].sbuf_lasttime = GetTimeCounter ();
+ 	// Adjust the start time so it looks like the stream has been playing
+ 	// from the very beginning
+@@ -125,6 +208,19 @@
+ 	soundSource[source].pause_time = 0;
+ 	soundSource[source].stream_should_be_playing = TRUE;
+ 	audio_SourcePlay (soundSource[source].handle);
++
++#ifdef UQM_3DS
++	{	// [3DS port] Note slow starts in the log (the first 40).
++		static int noted;
++		const unsigned int ms = UQM3DS_Millis () - startMs;
++		if (ms >= 100 && noted < 40)
++		{
++			++noted;
++			log_add (log_Warning, "[3ds] slow: starting %s took %u ms",
++					decoder->filename ? decoder->filename : "a stream", ms);
++		}
++	}
++#endif
+ }
+ 
+ void
+@@ -134,6 +230,9 @@
+ 
+ 	soundSource[source].stream_should_be_playing = FALSE;
+ 	soundSource[source].sample = NULL;
++#ifdef UQM_3DS
++	soundSource[source].pending_next = (uint32) -1;
++#endif
+ 
+ 	if (soundSource[source].sbuffer)
+ 	{
+@@ -452,7 +551,11 @@
+ 		}
+ 
+ 		// Now replace the unqueued buffer with a new one
++#ifdef UQM_3DS
++		decoded_bytes = timedDecode (source, decoder);
++#else
+ 		decoded_bytes = SoundDecoder_Decode (decoder);
++#endif
+ 		if (decoder->error == SOUNDDECODER_ERROR)
+ 		{
+ 			log_add (log_Warning, "StreamDecoderTaskFunc(): "
+@@ -500,6 +603,50 @@
+ 		if (source->sbuffer)
+ 			add_scope_data (source, decoded_bytes);
+ 	}
++
++#ifdef UQM_3DS
++	// [3DS port] One more of the buffers PlayStream() left unfilled, as it
++	// would have filled it.
++	if (source->pending_next < sample->num_buffers)
++	{
++		audio_Object buffer = sample->buffer[source->pending_next];
++		uint32 decoded_bytes;
++
++		decoder = sample->decoder;
++		if (decoder->error == SOUNDDECODER_EOF)
++		{	// At the end of a chunk: the refills above move on to the
++			// next one, if there is one, and this goes on after them.
++			return;
++		}
++		if (decoder->error != SOUNDDECODER_OK)
++		{
++			source->pending_next = sample->num_buffers;
++			return;
++		}
++		decoded_bytes = timedDecode (source, decoder);
++		if (decoded_bytes == 0 || decoder->error == SOUNDDECODER_ERROR)
++		{
++			source->pending_next = sample->num_buffers;
++			return;
++		}
++		audio_BufferData (buffer, decoder->format, decoder->buffer,
++				decoded_bytes, decoder->frequency);
++		audio_SourceQueueBuffers (source->handle, 1, &buffer);
++		source->last_q_buf = buffer;
++		if (sample->callbacks.OnQueueBuffer)
++			sample->callbacks.OnQueueBuffer (sample, buffer);
++		if (source->sbuffer)
++			add_scope_data (source, decoded_bytes);
++		source->pending_next++;
++
++		if (decoder->error == SOUNDDECODER_EOF &&
++				(!sample->callbacks.OnEndChunk ||
++				!sample->callbacks.OnEndChunk (sample, buffer)))
++		{	// The end, and nothing comes after it.
++			source->pending_next = sample->num_buffers;
++		}
++	}
++#endif
+ }
+ 
+ static void
+@@ -532,15 +679,28 @@
+ 	UnlockMutex (fade_mutex);
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] The decoder thread's loop, on its own core (task == NULL) or
++// as the task upstream makes.
++static void
++decoderLoop (Task task)
++{
++	int active_streams;
++	int i;
++
++	while (task == NULL ? !decoderExit : !Task_ReadState (task, TASK_EXIT))
++	{
++#else
+ static int
+ StreamDecoderTaskFunc (void *data)
+ {
+ 	Task task = (Task)data;
+ 	int active_streams;
+ 	int i;
+-	
++
+ 	while (!Task_ReadState (task, TASK_EXIT))
+ 	{
++#endif
+ 		active_streams = 0;
+ 
+ 		processMusicFade ();
+@@ -568,15 +728,43 @@
+ 
+ 		if (active_streams == 0) 
+ 		{	// Throttle down the thread when there are no active streams
++#ifdef UQM_3DS
++			HibernateThread (IDLE_WAIT);
++#else
+ 			HibernateThread (ONE_SECOND / 10);
++#endif
+ 		}
+ 		else
+ 			TaskSwitch ();
+ 	}
++#ifdef UQM_3DS
++}
++
++static int
++StreamDecoderTaskFunc (void *data)
++{
++	Task task = (Task)data;
++
++	// [3DS port] So that music and speech keep going while the main
++	// thread is busy (it sleeps 1 ms after each pass).
++	UQM3DS_PrioritiseThread ("sound stream");
++	decoderLoop (task);
++	FinishTask (task);
++	return 0;
++}
++
++static void
++decoderCoreFunc (void *unused)
++{
++	(void) unused;
++	decoderLoop (NULL);
++}
++#else
+ 
+ 	FinishTask (task);
+ 	return 0;
+ }
++#endif
+ 
+ static inline sint32
+ readSoundSample (void *ptr, int sample_size)
+@@ -789,6 +977,15 @@
+ 	if (!fade_mutex)
+ 		return -1;
+ 
++#ifdef UQM_3DS
++	decoderExit = 0;
++	decoderOnCore = UQM3DS_StartCoreThread (decoderCoreFunc, NULL);
++	log_add (log_Info, "[3ds] sound stream decoder: %s",
++			decoderOnCore ? "on a core of its own"
++			: "on the game's core (no core free)");
++	if (decoderOnCore)
++		return 0;
++#endif
+ 	decoderTask = AssignTask (StreamDecoderTaskFunc, 1024, 
+ 		"audio stream decoder");
+ 	if (!decoderTask)
+@@ -800,6 +997,16 @@
+ void
+ UninitStreamDecoder (void)
+ {
++#ifdef UQM_3DS
++	// The DSP's module player too, while the DSP is still there.
++	UQM3DS_ModShutdown ();
++	if (decoderOnCore)
++	{
++		decoderExit = 1;
++		UQM3DS_JoinCoreThread ();
++		decoderOnCore = 0;
++	}
++#endif
+ 	if (decoderTask)
+ 	{
+ 		ConcludeTask (decoderTask);
+--- a/uqm-0.8.0/src/libs/threads/sdl/sdlthreads.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/threads/sdl/sdlthreads.c	2026-11-20 02:03:05.570642600 +0800
+@@ -33,8 +33,25 @@
+ typedef Uint32 SDL_threadID;
+ #endif
+ 
++#ifdef UQM_3DS
++/* [3DS port] devkitPro's 3DS SDL 1.2 returns the kernel thread ID from
++ * SDL_ThreadID(), while SDL_GetThreadID(thread) returns whichever of the
++ * kernel ID (stored by the new thread) and the libctru Thread pointer
++ * (stored by its creator) was written last. So FindThreadInfo() could not
++ * match them and GetMyThreadLocal() returned NULL. Instead, every thread
++ * records its own libctru Thread pointer when it starts (id3ds below),
++ * and SDL_ThreadID() returns the same thing (0 on the main thread, which
++ * is never in the thread queue); nothing is dereferenced. */
++#	include "uqm3ds.h"
++#	define SDL_ThreadID() ((SDL_threadID) UQM3DS_CurrentThreadID ())
++#endif
++
+ typedef struct _thread {
+ 	void *native;
++#ifdef UQM_3DS
++	SDL_threadID id3ds;
++			// [3DS port] Set by the thread itself; ~0 until it has run.
++#endif
+ #ifdef NAMED_SYNCHRO
+ 	const char *name;
+ #endif
+@@ -175,7 +192,11 @@
+ 	ptr = threadQueue;
+ 	while (ptr)
+ 	{
++#ifdef UQM_3DS
++		if (ptr->id3ds == threadID)
++#else
+ 		if (SDL_GetThreadID (ptr->native) == threadID)
++#endif
+ 		{
+ 			SDL_mutexV (threadQueueMutex);
+ 			return ptr;
+@@ -212,6 +233,9 @@
+ 	SDL_DestroySemaphore (sem);
+ 	thread = ((struct ThreadStartInfo *) startInfo)->thread;
+ 	HFree (startInfo);
++#ifdef UQM_3DS
++	thread->id3ds = SDL_ThreadID ();
++#endif
+ 
+ 	result = (*func) (data);
+ 
+@@ -245,6 +269,9 @@
+ 	struct ThreadStartInfo *startInfo;
+ 	
+ 	thread = (struct _thread *) HMalloc (sizeof *thread);
++#ifdef UQM_3DS
++	thread->id3ds = (SDL_threadID) ~0;
++#endif
+ #ifdef NAMED_SYNCHRO
+ 	thread->name = name;
+ #endif
+--- a/uqm-0.8.0/src/libs/uio/fileblock.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/uio/fileblock.c	2026-11-21 20:42:23.596582100 +0800
+@@ -22,6 +22,9 @@
+ 
+ #include "iointrn.h"
+ #include "fileblock.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ #include "uioport.h"
+ 
+ #include <errno.h>
+@@ -198,13 +201,23 @@
+ 	block->bufOffset = start;
+ 
+ 	// TODO: lock handle
++#ifdef UQM_3DS
++	// [3DS port] Locked: threads share the handle of an open pack.
++	UQM3DS_IoLock();
++#endif
+ 	if (uio_lseek(block->handle, block->offset + start, SEEK_SET) ==
+ 			(off_t) -1) {
+ 		// errno is set
++#ifdef UQM_3DS
++		UQM3DS_IoUnlock();
++#endif
+ 		return -1;
+ 	}
+ 	
+ 	numRead = uio_read(block->handle, block->buffer, end - start);
++#ifdef UQM_3DS
++	UQM3DS_IoUnlock();
++#endif
+ 	if (numRead == -1) {
+ 		// errno is set
+ 		// TODO: unlock handle
+@@ -274,13 +287,22 @@
+ 		}
+ 
+ 		// TODO: lock handle
++#ifdef UQM_3DS
++		UQM3DS_IoLock();  // [3DS port] as above
++#endif
+ 		if (uio_lseek(block->handle, block->offset + offset, SEEK_SET) ==
+ 				(off_t) -1) {
+ 			// errno is set
++#ifdef UQM_3DS
++			UQM3DS_IoUnlock();
++#endif
+ 			return -1;
+ 		}
+ 		
+ 		readResult = uio_read(block->handle, buffer, length);
++#ifdef UQM_3DS
++		UQM3DS_IoUnlock();
++#endif
+ 		// TODO: unlock handle
+ 		if (readResult == -1) {
+ 			// errno is set
+--- a/uqm-0.8.0/src/libs/uio/stdio/stdio.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/uio/stdio/stdio.c	2026-11-21 20:50:38.845589000 +0800
+@@ -56,6 +56,9 @@
+ static stdio_GPDirData *stdio_GPDirData_new(char *name, char *cachedPath,
+ 		uio_GPDir *upDir);
+ static void stdio_GPDirData_delete(stdio_GPDirData *gPDirData);
++#ifdef UQM_3DS
++static void stdio_freeCache(stdio_Handle *handle);
++#endif
+ static inline stdio_GPDirData *stdio_GPDirData_alloc(void);
+ static inline void stdio_GPDirData_free(stdio_GPDirData *gPDirData);
+ static inline stdio_EntriesIterator *stdio_EntriesIterator_alloc(void);
+@@ -107,6 +110,9 @@
+ 	int result;
+ 	
+ 	fd = handle->native->fd;
++#ifdef UQM_3DS
++	stdio_freeCache(handle->native);
++#endif
+ 	uio_free(handle->native);
+ 	
+ 	while (1) {
+@@ -121,6 +127,163 @@
+ 	}
+ }
+ 
++#ifdef UQM_3DS
++	/* [3DS port] negative lookup cache, file-system statistics, the lock
++	 * on reading */
++#	include "uqm3ds.h"
++	/* [3DS port] count and time file-system requests */
++#	define UQM3DS_TIMED_IO(expr, bytes) do { \
++		unsigned int t0_ = UQM3DS_Micros (); \
++		expr; \
++		UQM3DS_ioUs += UQM3DS_Micros () - t0_; \
++		UQM3DS_ioCalls++; \
++		UQM3DS_ioBytes += (bytes); \
++	} while (0)
++#else
++#	define UQM3DS_TIMED_IO(expr, bytes) expr
++#endif
++#define UQM3DS_TIMED_PATH(expr) UQM3DS_TIMED_IO (expr, 0)
++
++#ifdef UQM_3DS
++/* [3DS port] The read cache.
++ *
++ * On a console each read() is a request to the file system, and each
++ * request has a high fixed cost, far more so for the game data inside the
++ * installed title (its RomFS), which the system decrypts and checks a
++ * 4 KB block at a time whatever was asked for. The game reads in small
++ * pieces: the zip headers of every picture, libpng's few bytes at a
++ * time, the Ogg decoder's chunks, each clip of speech opened again for
++ * every page of subtitles. Thousands of requests for a conversation or a
++ * font, and seconds of standing still.
++ *
++ * So files opened read-only are read through a cache: in CACHE_BLOCK
++ * pieces, aligned (4 KB, which is what the system reads and checks in any
++ * case), or CACHE_RUN when the read goes straight on from the last piece
++ * read (music and speech, files that lie together); the last CACHE_SLOTS
++ * pieces are kept for each open file (the game keeps its packs open, and
++ * reads them all through these handles). Reads of CACHE_RUN or more go
++ * straight to the file. The files do not change while the game runs, so
++ * nothing is ever stale. The handle keeps its own position; the
++ * descriptor's is moved only when reading.
++ *
++ * All reads, and the seek-and-read pairs of uio's file blocks
++ * (fileblock.c), happen under UQM3DS_IoLock(): the threads share the
++ * open packs. */
++#define CACHE_BLOCK 0x1000
++#define CACHE_RUN   0x4000
++#define CACHE_SLOTS 16
++
++typedef struct {
++	off_t start;          // offset in the file; -1: empty
++	size_t fill;          // bytes held
++	unsigned int used;    // when it was last used, for replacing
++	char *data;           // CACHE_RUN bytes
++} stdio_CacheSlot;
++
++struct stdio_ReadCache {
++	stdio_CacheSlot slots[CACHE_SLOTS];
++	unsigned int clock;
++	off_t runEnd;         // where the last piece read ended
++};
++
++static void
++stdio_freeCache(stdio_Handle *handle) {
++	int i;
++	if (handle->cache == NULL)
++		return;
++	for (i = 0; i < CACHE_SLOTS; i++)
++		uio_free(handle->cache->slots[i].data);
++	uio_free(handle->cache);
++	handle->cache = NULL;
++}
++
++// The cached piece holding the byte at 'pos', read in if need be. NULL
++// on a read error (errno is set).
++static stdio_CacheSlot *
++stdio_cachePiece(stdio_Handle *handle, off_t pos) {
++	struct stdio_ReadCache *cache = handle->cache;
++	stdio_CacheSlot *slot = NULL;
++	off_t start;
++	size_t size;
++	ssize_t numRead;
++	int i;
++
++	if (cache == NULL) {
++		cache = uio_malloc(sizeof *cache);
++		for (i = 0; i < CACHE_SLOTS; i++) {
++			cache->slots[i].start = -1;
++			cache->slots[i].fill = 0;
++			cache->slots[i].used = 0;
++			cache->slots[i].data = NULL;
++		}
++		cache->clock = 0;
++		cache->runEnd = -1;
++		handle->cache = cache;
++	}
++	cache->clock++;
++	for (i = 0; i < CACHE_SLOTS; i++) {
++		stdio_CacheSlot *s = &cache->slots[i];
++		if (s->start != -1 && pos >= s->start
++				&& pos < s->start + (off_t) s->fill) {
++			s->used = cache->clock;
++			return s;
++		}
++		if (slot == NULL || s->used < slot->used)
++			slot = s;  // the one used longest ago
++	}
++
++	start = pos - pos % CACHE_BLOCK;
++	size = start == cache->runEnd ? CACHE_RUN : CACHE_BLOCK;
++	if (slot->data == NULL)
++		slot->data = uio_malloc(CACHE_RUN);
++	slot->start = -1;
++	if (lseek(handle->fd, start, SEEK_SET) == (off_t) -1)
++		return NULL;
++	UQM3DS_TIMED_IO (numRead = read(handle->fd, slot->data, size), size);
++	if (numRead == -1)
++		return NULL;
++	slot->start = start;
++	slot->fill = (size_t) numRead;
++	slot->used = cache->clock;
++	cache->runEnd = start + numRead;
++	return slot;
++}
++
++static ssize_t
++stdio_cachedRead(stdio_Handle *handle, char *buf, size_t count) {
++	size_t done = 0;
++
++	if (count >= CACHE_RUN) {
++		ssize_t numRead;
++		if (lseek(handle->fd, handle->pos, SEEK_SET) == (off_t) -1)
++			return -1;
++		UQM3DS_TIMED_IO (numRead = read(handle->fd, buf, count), count);
++		if (numRead > 0)
++			handle->pos += numRead;
++		return numRead;
++	}
++
++	while (done < count) {
++		stdio_CacheSlot *slot;
++		size_t at, n;
++
++		slot = stdio_cachePiece(handle, handle->pos);
++		if (slot == NULL)
++			return done > 0 ? (ssize_t) done : -1;
++		if (handle->pos >= slot->start + (off_t) slot->fill)
++			break;  // end of the file
++		at = (size_t) (handle->pos - slot->start);
++		n = slot->fill - at;
++		if (n > count - done)
++			n = count - done;
++		memcpy(buf + done, slot->data + at, n);
++		done += n;
++		handle->pos += n;
++	}
++	return (ssize_t) done;
++}
++#endif  /* UQM_3DS */
++
+ int
+ stdio_access(uio_PDirHandle *pDirHandle, const char *name, int mode) {
+ 	char *path;
+@@ -132,7 +295,7 @@
+ 		return -1;
+ 	}
+ 
+-	result = access(path, mode);
++	UQM3DS_TIMED_PATH (result = access(path, mode));
+ 	if (result == -1) {
+ 		int savedErrno = errno;
+ 		uio_free(path);
+@@ -146,7 +309,9 @@
+ 
+ int
+ stdio_fstat(uio_Handle *handle, struct stat *statBuf) {
+-	return fstat(handle->native->fd, statBuf);
++	int result;
++	UQM3DS_TIMED_PATH (result = fstat(handle->native->fd, statBuf));
++	return result;
+ }
+ 
+ int
+@@ -161,7 +326,7 @@
+ 		return -1;
+ 	}
+ 
+-	result = stat(path, statBuf);
++	UQM3DS_TIMED_PATH (result = stat(path, statBuf));
+ 	if (result == -1) {
+ 		int savedErrno = errno;
+ 		uio_free(path);
+@@ -178,6 +343,9 @@
+ 	char *path;
+ 	uio_GPDir *newGPDir;
+ 	
++#ifdef UQM_3DS
++	UQM3DS_NegCacheClear();  /* [3DS port] the SD tree changes */
++#endif
+ 	path = joinPaths(stdio_getPath(pDirHandle->extra), name);
+ 	if (path == NULL) {
+ 		// errno is set
+@@ -190,6 +358,11 @@
+ 		errno = savedErrno;
+ 		return NULL;
+ 	}
++#ifdef UQM_3DS
++	/* [3DS port] Again, in case another thread looked the name up (and
++	 * cached the miss) between the clear above and the mkdir. */
++	UQM3DS_NegCacheClear();
++#endif
+ 	uio_free(path);
+ 
+ 	newGPDir = stdio_addDir(pDirHandle->extra, name);
+@@ -220,7 +393,11 @@
+ 		return NULL;
+ 	}
+ 
+-	fd = open(path, flags, mode);
++#ifdef UQM_3DS
++	if (flags & O_CREAT)
++		UQM3DS_NegCacheClear();  /* [3DS port] the SD tree changes */
++#endif
++	UQM3DS_TIMED_PATH (fd = open(path, flags, mode));
+ 	if (fd == -1) {
+ 		int save_errno;
+ 		
+@@ -229,6 +406,12 @@
+ 		errno = save_errno;
+ 		return NULL;
+ 	}
++#ifdef UQM_3DS
++	/* [3DS port] Again, in case another thread looked the name up (and
++	 * cached the miss) between the clear above and the open. */
++	if (flags & O_CREAT)
++		UQM3DS_NegCacheClear();
++#endif
+ 	uio_free(path);
+ 
+ #if 0
+@@ -240,13 +423,28 @@
+ 
+ 	handle = uio_malloc(sizeof (stdio_Handle));
+ 	handle->fd = fd;
++#ifdef UQM_3DS
++	handle->cached = (flags & O_ACCMODE) == O_RDONLY;
++	handle->pos = 0;
++	handle->cache = NULL;
++#endif
+ 
+ 	return uio_Handle_new(pDirHandle->pRoot, handle, flags);
+ }
+ 
+ ssize_t
+ stdio_read(uio_Handle *handle, void *buf, size_t count) {
+-	return read(handle->native->fd, buf, count);
++	ssize_t result;
++#ifdef UQM_3DS
++	if (handle->native->cached) {
++		UQM3DS_IoLock();
++		result = stdio_cachedRead(handle->native, buf, count);
++		UQM3DS_IoUnlock();
++		return result;
++	}
++#endif
++	UQM3DS_TIMED_IO (result = read(handle->native->fd, buf, count), count);
++	return result;
+ }
+ 
+ int
+@@ -255,6 +453,10 @@
+ 	char *newPath, *oldPath;
+ 	int result;
+ 
++#ifdef UQM_3DS
++	UQM3DS_NegCacheClear();  /* [3DS port] the SD tree changes */
++#endif
++
+ 	oldPath = joinPaths(stdio_getPath(oldPDirHandle->extra), oldName);
+ 	if (oldPath == NULL) {
+ 		// errno is set
+@@ -301,6 +503,9 @@
+ 	char *path;
+ 	int result;
+ 
++#ifdef UQM_3DS
++	UQM3DS_NegCacheClear();  /* [3DS port] the SD tree changes */
++#endif
+ 	path = joinPaths(stdio_getPath(pDirHandle->extra), name);
+ 	if (path == NULL) {
+ 		// errno is set
+@@ -324,7 +529,34 @@
+ 
+ off_t
+ stdio_seek(uio_Handle *handle, off_t offset, int whence) {
+-	return lseek(handle->native->fd, offset, whence);
++	off_t result;
++#ifdef UQM_3DS
++	if (handle->native->cached) {
++		stdio_Handle *native = handle->native;
++		UQM3DS_IoLock();
++		switch (whence) {
++			case SEEK_SET:
++				result = offset;
++				break;
++			case SEEK_CUR:
++				result = native->pos + offset;
++				break;
++			default:
++				result = lseek(native->fd, offset, whence);
++				break;
++		}
++		if (result < 0) {
++			if (result != (off_t) -1)
++				errno = EINVAL;
++			result = (off_t) -1;
++		} else
++			native->pos = result;
++		UQM3DS_IoUnlock();
++		return result;
++	}
++#endif
++	UQM3DS_TIMED_IO (result = lseek(handle->native->fd, offset, whence), 0);
++	return result;
+ }
+ 
+ ssize_t
+@@ -337,6 +569,9 @@
+ 	char *path;
+ 	int result;
+ 
++#ifdef UQM_3DS
++	UQM3DS_NegCacheClear();  /* [3DS port] the SD tree changes */
++#endif
+ 	path = joinPaths(stdio_getPath(pDirHandle->extra), name);
+ 	if (path == NULL) {
+ 		// errno is set
+@@ -424,13 +659,32 @@
+ 		// errno is set
+ 		return NULL;
+ 	}
++#ifdef UQM_3DS
++	if (UQM3DS_IsDeviceName(pathUpTo, name)) {
++		/* [3DS port] "romfs:" under the root is that device's root,
++		 * "romfs:/", not "/romfs:". */
++		path = joinPaths(name, "");
++	} else
++#endif
+ 	path = joinPaths(pathUpTo, name);
+ 	if (path == NULL) {
+ 		// errno is set
+ 		return NULL;
+ 	}
+ 
++#ifdef UQM_3DS
++	/* [3DS port] Skip SD lookups already known to fail (see uqm3ds.h). */
++	if (UQM3DS_NegCacheHas(path)) {
++		uio_free(path);
++		errno = ENOENT;
++		return NULL;
++	}
++#endif
+ 	if (stat(path, &statBuf) == -1) {
++#ifdef UQM_3DS
++		if (errno == ENOENT || errno == ENOTDIR)
++			UQM3DS_NegCacheAdd(path);
++#endif
+ #ifdef __SYMBIAN32__
+ 		// XXX: HACK: If we don't have access to a directory, we can still
+ 		// have access to the underlying entries. We don't actually know
+@@ -560,7 +814,7 @@
+ 		return NULL;
+ 	}
+ 
+-	dirHandle = opendir(dirPath);
++	UQM3DS_TIMED_PATH (dirHandle = opendir(dirPath));
+ 	if (dirHandle == NULL) {
+ 		// errno is set;
+ 		return NULL;
+@@ -779,7 +1033,14 @@
+ 			// errno is set
+ 			return NULL;
+ 		}
+-			
++#ifdef UQM_3DS
++		if (UQM3DS_IsDeviceName(upPath, gPDir->extra->name)) {
++			/* [3DS port] A device under the root, as "romfs:/". */
++			gPDir->extra->cachedPath = joinPaths(gPDir->extra->name, "");
++			return gPDir->extra->cachedPath;
++		}
++#endif
++
+ #if defined(HAVE_DRIVE_LETTERS) || defined(HAVE_UNC_PATHS)
+ 		if (upPath[0] == '\0') {
+ 			// The up dir is the root dir. Directly below the root dir are
+--- a/uqm-0.8.0/src/libs/uio/stdio/stdio.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/uio/stdio/stdio.h	2026-11-21 20:41:38.043543800 +0800
+@@ -56,6 +56,13 @@
+ 
+ typedef struct stdio_Handle {
+ 	int fd;
++#ifdef UQM_3DS
++	/* [3DS port] Files opened read-only are read through a cache of
++	 * blocks (stdio.c), and keep their own position. */
++	int cached;
++	off_t pos;
++	struct stdio_ReadCache *cache;
++#endif
+ } stdio_Handle;
+ 
+ #ifdef WIN32
+--- a/uqm-0.8.0/src/libs/uio/uiostream.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/uio/uiostream.c	2026-11-20 02:16:19.812035300 +0800
+@@ -114,11 +114,24 @@
+ 
+ int
+ uio_fclose(uio_Stream *stream) {
++#ifdef UQM_3DS
++	/* [3DS port] Report a failed final write (e.g. SD card full) rather
++	 * than always claiming success; saving a game checks this. */
++	int result = 0;
++	if (stream->operation == uio_StreamOperation_write
++			&& uio_Stream_flushWriteBuffer(stream) == -1)
++		result = EOF;
++	if (uio_close(stream->handle) == -1)
++		result = EOF;
++	uio_Stream_delete(stream);
++	return result;
++#else
+ 	if (stream->operation == uio_StreamOperation_write)
+ 		uio_Stream_flushWriteBuffer(stream);
+ 	uio_close(stream->handle);
+ 	uio_Stream_delete(stream);
+ 	return 0;
++#endif
+ }
+ 
+ // "The file position indicator for the stream (if defined) is advanced by
+--- a/uqm-0.8.0/src/options.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/options.c	2026-11-21 22:23:36.106621500 +0800
+@@ -41,6 +41,9 @@
+ #	include <libgen.h>
+ 			/* for dirname() */
+ #endif
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ 
+ int optWhichCoarseScan;
+@@ -58,6 +61,10 @@
+ BOOLEAN optSubtitles;
+ BOOLEAN optStereoSFX;
+ BOOLEAN optKeepAspectRatio;
++#ifdef UQM_3DS
++BOOLEAN optSmoothMotion = TRUE;
++BOOLEAN optDspMusic = TRUE;
++#endif
+ 
+ float optGamma;
+ 
+@@ -142,6 +149,10 @@
+ 	{
+ 		// Try the default content locations.
+ 		const char *locs[] = {
++#ifdef UQM_3DS
++			// [3DS port] The installed title (.cia) carries the game data.
++			UQM3DS_ROMFS_CONTENT,
++#endif
+ 			CONTENTDIR, /* defined in config.h */
+ 			"",
+ 			"content",
+@@ -175,12 +186,66 @@
+ 		// Only use the explicitely supplied content dir.
+ 		loc = findFileInDirs (&contentDirName, 1, testFile);
+ 	}
++#ifdef UQM_3DS
++	if (loc == NULL && contentDirName == NULL)
++	{	// [3DS port] "version" only marks the content folder, and is easily
++		// left out when copying the game data by hand: the folder is also
++		// taken if it has a content package. If it has none, the fatal
++		// error box at exit says on the screen where the game data goes and
++		// what is on the card.
++		char text[768];
++		char *line;
++		char *next;
++
++		if (UQM3DS_CheckContent (text, sizeof text))
++		{
++			log_add (log_Warning, "%s", text);
++			loc = CONTENTDIR;
++		}
++		else
++		{
++			int lines = 1;
++
++			// Only these lines and the fatal error in the box, not the
++			// version banner that came before them.
++			for (line = text; *line != '\0'; ++line)
++				lines += (*line == '\n');
++			log_captureLines (lines);
++			for (line = text; *line != '\0'; line = next)
++			{
++				next = strchr (line, '\n');
++				if (next == NULL)
++					next = line + strlen (line);
++				else
++					*next++ = '\0';
++				log_add (log_Fatal, "%s", line);
++			}
++		}
++	}
++#endif
+ 	if (loc == NULL)
+ 	{
+ 		log_add (log_Fatal, "Fatal error: Could not find content.");
+ 		exit (EXIT_FAILURE);
+ 	}
+ 
++#ifdef UQM_3DS
++	if (strcmp (loc, UQM3DS_ROMFS_CONTENT) == 0)
++	{	// [3DS port] Already a full path, of a device expandPath() would
++		// take for a relative folder. The title normally carries the
++		// add-ons too, in its own "addons"; one packed without them
++		// (tools/make-cia.sh --no-addons) takes them from the SD card,
++		// in the content folder's "addons".
++		struct stat sb;
++
++		strcpy (baseContentPath, loc);
++		if (addonDirName == NULL && !UQM3DS_TitleHasAddons ()
++				&& stat (CONTENTDIR "/addons", &sb) == 0
++				&& S_ISDIR (sb.st_mode))
++			addonDirName = CONTENTDIR "/addons";
++	}
++	else
++#endif
+ 	if (expandPath (baseContentPath, sizeof baseContentPath, loc,
+ 			EP_ALL_SYSTEM) == -1)
+ 	{
+@@ -188,7 +253,7 @@
+ 				"directory: %s", strerror (errno));
+ 		exit (EXIT_FAILURE);
+ 	}
+-	
++
+ 	log_add (log_Debug, "Using '%s' as base content dir.", baseContentPath);
+ 	contentMountHandle = mountContentDir (repository, baseContentPath);
+ 
+@@ -355,8 +420,13 @@
+ 	if (packagesDir != NULL)
+ 	{
+ 		mountDirZips (packagesDir, "/", uio_MOUNT_BELOW, contentMountHandle);
+-		uio_closeDir (packagesDir);	
++		uio_closeDir (packagesDir);
+ 	}
++#ifdef UQM_3DS
++	// [3DS port] A content package put straight into the content folder,
++	// rather than into "packages", is used too.
++	mountDirZips (contentDir, "/", uio_MOUNT_BELOW, contentMountHandle);
++#endif
+ 
+ 	return contentMountHandle;
+ }
+--- a/uqm-0.8.0/src/options.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/options.h	2026-11-21 22:23:36.100875100 +0800
+@@ -48,6 +48,17 @@
+ extern BOOLEAN optSubtitles;
+ extern BOOLEAN optStereoSFX;
+ extern BOOLEAN optKeepAspectRatio;
++#ifdef UQM_3DS
++// [3DS port] Pictures drawn in between the game's steps, so that battle,
++// HyperSpace and solar system flight are shown at the screen's 60 frames
++// a second (see Tween_Wait() in uqm/process.c). "config.smoothmotion" in
++// uqm.cfg; on unless that says false.
++extern BOOLEAN optSmoothMotion;
++// [3DS port] The PC music's modules played by the DSP's voices instead of
++// MikMod (platform/3ds/moddsp.c). "config.dspmusic" in uqm.cfg; on unless
++// that says false.
++extern BOOLEAN optDspMusic;
++#endif
+ 
+ #define GAMMA_SCALE  1000
+ extern float optGamma;
+--- a/uqm-0.8.0/src/uqm/battle.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/battle.c	2026-11-22 00:22:52.232463100 +0800
+@@ -44,6 +44,9 @@
+ #include "libs/graphics/gfx_common.h"
+ #include "libs/log.h"
+ #include "libs/mathlib.h"
++#ifdef UQM_3DS
++#	include "options.h"
++#endif
+ 
+ 
+ BYTE battle_counter[NUM_SIDES];
+@@ -152,7 +155,22 @@
+ #endif
+ 
+ 	CanRunAway = RunAwayAllowed ();
+-		
++#ifdef UQM_3DS
++	{	// [3DS port] START, player one's "escape", in a Super Melee
++		// battle (where there is no running away) asks whether to quit,
++		// as F10 does on a PC: a 3DS has no other way out of a battle
++		// between two computers. Read from the buttons directly: the
++		// input of a side the computer plays is never asked for.
++		static BOOLEAN wasDown;
++		const BOOLEAN down = CurrentInputState.key[PlayerControls[0]]
++				[KEY_ESCAPE] ? TRUE : FALSE;
++		if (down && !wasDown && !CanRunAway
++				&& LOBYTE (GLOBAL (CurrentActivity)) == SUPER_MELEE)
++			ExitRequested = TRUE;
++		wasDown = down;
++	}
++#endif
++
+ 	for (sideI = 0; sideI < NUM_SIDES; sideI++)
+ 	{
+ 		HSTARSHIP hBattleShip, hNextShip;
+@@ -336,6 +354,14 @@
+ 		Async_process ();
+ 		TaskSwitch ();
+ 	}
++#ifdef UQM_3DS
++	else if (battle_speed == 0 && optSmoothMotion)
++	{	// [3DS port] Pictures in between the steps, drawn while waiting
++		// for the next one (see process.c).
++		bs->NextTime = Tween_Wait (bs->NextTime + BATTLE_FRAME_RATE,
++				BATTLE_FRAME_RATE, ClearDrawable);
++	}
++#endif
+ 	else
+ 	{
+ 		SleepThreadUntil (bs->NextTime
+--- a/uqm-0.8.0/src/uqm/cnctdlg.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/cnctdlg.c	2026-11-20 03:26:28.834484900 +0800
+@@ -28,6 +28,9 @@
+ #include "nameref.h"
+ #include "libs/graphics/widgets.h"
+ #include "supermelee/netplay/netoptions.h"
++#ifdef UQM_3DS
++#	include "lobby.h"
++#endif
+ 
+ #define MCD_WIDTH 260
+ #define MCD_HEIGHT 110
+@@ -603,8 +606,22 @@
+ 		 done);
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] This dialog is now only for typing an address; the dialog
++// the NET... buttons open, with a list of games to join, is
++// platform/3ds/lobby.c.
++BOOLEAN
++MeleeConnectDialog (int side)
++{
++	return Lobby3DS_connectDialog (side);
++}
++
++BOOLEAN
++MeleeConnectDialogManual (int side)
++#else
+ BOOLEAN
+ MeleeConnectDialog (int side)
++#endif
+ {
+ 	CONNECT_DIALOG_STATE state;
+ 
+--- a/uqm-0.8.0/src/uqm/cnctdlg.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/cnctdlg.h	2026-11-20 03:26:29.005974600 +0800
+@@ -28,6 +28,10 @@
+ #endif
+ 
+ BOOLEAN MeleeConnectDialog (int side);
++#ifdef UQM_3DS
++// [3DS port] Upstream's host-and-port dialog.
++BOOLEAN MeleeConnectDialogManual (int side);
++#endif
+ 
+ #if defined(__cplusplus)
+ }
+--- a/uqm-0.8.0/src/uqm/element.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/element.h	2026-11-21 03:48:29.041159000 +0800
+@@ -231,6 +231,12 @@
+ 
+ extern void InitGalaxy (void);
+ extern void MoveGalaxy (VIEW_STATE view_state, SIZE dx, SIZE dy);
++#ifdef UQM_3DS
++// [3DS port] For the in-between frames (process.c): how far, in 1/256
++// pixel, the star drawn by display primitive "prim" moves when the view
++// scrolls by "scroll" world units; 0 if "prim" is not a star.
++extern SDWORD GalaxyStarMotion (COUNT prim, SIZE scroll);
++#endif
+ 
+ extern BOOLEAN CalculateGravity (ELEMENT *ElementPtr);
+ 
+--- a/uqm-0.8.0/src/uqm/galaxy.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/galaxy.c	2026-11-21 03:48:29.354508500 +0800
+@@ -287,6 +287,37 @@
+ 	SortStarBlock (&StarBlock[2]);
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] MoveGalaxy() draws the stars with the first NUM_STARS display
++// primitives, the nearest plane first. Every plane is scrolled by the same
++// amount and drawn at half the scale of the one before it; in HyperSpace
++// they are scrolled 8 times as far, at a fixed scale.
++SDWORD
++GalaxyStarMotion (COUNT prim, SIZE scroll)
++{
++	SDWORD d = scroll;
++	COUNT plane;
++
++	if (prim >= NUM_STARS)
++		return 0;
++	plane = (prim < BIG_STAR_COUNT) ? 0
++			: (prim < BIG_STAR_COUNT + MED_STAR_COUNT) ? 1 : 2;
++	if (inHQSpace ())
++	{
++		d *= 8;
++		if (optMeleeScale == TFB_SCALE_STEP)
++			return (d * 256) >> (MAX_VIS_REDUCTION + ONE_SHIFT + plane);
++		else
++			return d * (256 << ZOOM_SHIFT)
++					/ ((MAX_ZOOM_OUT << ONE_SHIFT) << plane);
++	}
++	if (optMeleeScale == TFB_SCALE_STEP)
++		return (d * 256) >> (zoom_out + ONE_SHIFT + plane);
++	else
++		return d * (256 << ZOOM_SHIFT) / ((zoom_out << ONE_SHIFT) << plane);
++}
++#endif
++
+ static BOOLEAN
+ CmpMovePoints (const POINT *pt1, const POINT *pt2, SIZE dx, SIZE dy,
+ 			   SIZE reduction)
+--- a/uqm-0.8.0/src/uqm/gameinp.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/gameinp.c	2026-11-21 17:36:14.971947600 +0800
+@@ -32,6 +32,11 @@
+ #include "libs/inplib.h"
+ #include "libs/timelib.h"
+ #include "libs/threadlib.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#	include "globdata.h"
++#	include "libs/log.h"
++#endif
+ 
+ 
+ #define ACCELERATION_INCREMENT (ONE_SECOND / 12)
+@@ -356,15 +361,42 @@
+ 	return soundFlags;
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] Something that holds the game up for a third of a second or
++// more is noted in the log (the first 40 times): what it was, how long,
++// and in what activity. For finding stalls on a console, which the
++// emulator does not show.
++static void
++noteSlow (const char *what, TimeCount start)
++{
++	static int noted;
++	const TimeCount took = GetTimeCounter () - start;
++
++	if (took < ONE_SECOND / 3 || noted >= 40)
++		return;
++	++noted;
++	log_add (log_Warning, "[3ds] slow: %s took %u ms (activity %x)", what,
++			(unsigned) (took * 1000 / ONE_SECOND),
++			(unsigned) GLOBAL (CurrentActivity));
++}
++#endif
++
+ void
+ DoInput (void *pInputState, BOOLEAN resetInput)
+ {
++#ifdef UQM_3DS
++	TimeCount screenStart = 0;
++#endif
+ 	if (resetInput)
+ 		FlushInput ();
+ 
+ 	do
+ 	{
+ 		MENU_SOUND_FLAGS soundFlags;
++#ifdef UQM_3DS
++		if (screenStart != 0)
++			noteSlow ("the screen's work", screenStart);
++#endif
+ 		Async_process ();
+ 		TaskSwitch ();
+ 
+@@ -395,6 +427,17 @@
+ 		if (inputCallback)
+ 			inputCallback ();
+ 
++#ifdef UQM_3DS
++		// [3DS port] Every screen of the game waits in this loop, so
++		// this is where the bottom screen is kept up to date.
++		{
++			const TimeCount bottomStart = GetTimeCounter ();
++			UQM3DS_BottomUpdate ();
++			noteSlow ("the bottom screen", bottomStart);
++			screenStart = GetTimeCounter ();
++		}
++#endif
++
+ 	} while (((INPUT_STATE_DESC*)pInputState)->InputFunc (pInputState));
+ 
+ 	if (resetInput)
+--- a/uqm-0.8.0/src/uqm/getchar.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/getchar.c	2026-11-21 00:00:28.205509100 +0800
+@@ -26,6 +26,9 @@
+ #include "settings.h"
+ #include "resinst.h"
+ #include "nameref.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#endif
+ 
+ 
+ // TODO: This may be better done with UniChar at the cost of a tiny bit
+@@ -176,7 +179,14 @@
+ 		pTES->CacheStr = HMalloc (pTES->MaxSize * sizeof (*pTES->CacheStr));
+ 
+ 		EnterCharacterMode ();
++#ifdef UQM_3DS
++		// [3DS port] A keyboard on the bottom screen meanwhile.
++		UQM3DS_BottomKeyboard (TRUE);
++#endif
+ 		DoInput (pTES, TRUE);
++#ifdef UQM_3DS
++		UQM3DS_BottomKeyboard (FALSE);
++#endif
+ 		ExitCharacterMode ();
+ 
+ 		if (pTES->CacheStr)
+--- a/uqm-0.8.0/src/uqm/master.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/master.c	2026-11-22 00:20:22.624193800 +0800
+@@ -22,6 +22,9 @@
+ #include "resinst.h"
+ #include "displist.h"
+ #include "supermelee/melee.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ QUEUE master_q;
+@@ -32,7 +35,12 @@
+ 	COUNT num_entries;
+ 	SPECIES_ID s_id = ARILOU_ID;
+ 	num_entries = LAST_MELEE_ID - ARILOU_ID + 1;
++#ifdef UQM_3DS
++	// [3DS port] One more for the flagship, added at the end below.
++	InitQueue (&master_q, num_entries + 1, sizeof (MASTER_SHIP_INFO));
++#else
+ 	InitQueue (&master_q, num_entries, sizeof (MASTER_SHIP_INFO));
++#endif
+ 	while (num_entries--)
+ 	{
+ 		HMASTERSHIP hBuiltShip;
+@@ -63,6 +71,9 @@
+ 		// XXX: SHIP_INFO implicitly referenced here
+ 		BuiltPtr->ShipInfo = RDPtr->ship_info;
+ 		BuiltPtr->Fleet = RDPtr->fleet;
++#ifdef UQM_3DS
++		BuiltPtr->Characteristics = RDPtr->characteristics;
++#endif
+ 		free_ship (RDPtr, FALSE, FALSE);
+ 
+ 		builtName = GetStringAddress (SetAbsStringTableIndex (
+@@ -88,6 +99,42 @@
+ 		}
+ 		InsertQueue (&master_q, hBuiltShip, hStarShip);
+ 	}
++
++#ifdef UQM_3DS
++	// [3DS port] The flagship, as Super Melee ship MELEE_FLAGSHIP: after
++	// the sorted list, so that every other ship keeps its index. It has
++	// no race strings (its name comes from the design, see shipstat.c)
++	// and no ready-made melee icons.
++	MeleeFlagship_load ();
++	{
++		HMASTERSHIP hBuiltShip = AllocLink (&master_q);
++		RACE_DESC *RDPtr = hBuiltShip ?
++				load_ship (SIS_SHIP_ID, FALSE) : NULL;
++		if (RDPtr)
++		{
++			MASTER_SHIP_INFO *BuiltPtr =
++					LockMasterShip (&master_q, hBuiltShip);
++			BuiltPtr->SpeciesID = SIS_SHIP_ID;
++			BuiltPtr->ShipInfo = RDPtr->ship_info;
++			BuiltPtr->Fleet = RDPtr->fleet;
++			BuiltPtr->Characteristics = RDPtr->characteristics;
++			free_ship (RDPtr, FALSE, FALSE);
++
++			DestroyDrawable (ReleaseDrawable (BuiltPtr->ShipInfo.icons));
++			BuiltPtr->ShipInfo.icons = MeleeFlagship_makeIcons ();
++			BuiltPtr->ShipInfo.melee_icon = MeleeFlagship_makeMeleeIcons ();
++			BuiltPtr->ShipInfo.race_strings = 0;
++			BuiltPtr->ShipInfo.ship_cost =
++					MeleeFlagship_value (MeleeFlagship_getOwn ());
++			UnlockMasterShip (&master_q, hBuiltShip);
++			InsertQueue (&master_q, hBuiltShip, 0);
++		}
++		else if (hBuiltShip)
++		{
++			FreeLink (&master_q, hBuiltShip);
++		}
++	}
++#endif
+ }
+ 
+ void
+@@ -160,6 +207,24 @@
+ 	return hStarShip ? index : -1;
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] See meleeflag.h.
++void
++Master3DS_setFlagshipCost (COUNT cost)
++{
++	HMASTERSHIP hShip, hNext;
++
++	for (hShip = GetHeadLink (&master_q); hShip; hShip = hNext)
++	{
++		MASTER_SHIP_INFO *MasterPtr = LockMasterShip (&master_q, hShip);
++		hNext = _GetSuccLink (MasterPtr);
++		if (MasterPtr->SpeciesID == SIS_SHIP_ID)
++			MasterPtr->ShipInfo.ship_cost = cost;
++		UnlockMasterShip (&master_q, hShip);
++	}
++}
++#endif
++
+ COUNT
+ GetShipCostFromIndex (unsigned Index)
+ {
+--- a/uqm-0.8.0/src/uqm/master.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/master.h	2026-11-20 22:35:59.982906800 +0800
+@@ -38,6 +38,12 @@
+ 	FLEET_STUFF Fleet;
+ 			// FLEET_STUFF is only necessary here because avail_race_q
+ 			// is initialized in part from master_q (kinda hacky)
++#ifdef UQM_3DS
++	CHARACTERISTIC_STUFF Characteristics;
++			// [3DS port] How the ship handles, for the ship cards on
++			// the bottom screen. For the flagship these are those of
++			// the design at the time the list was loaded.
++#endif
+ } MASTER_SHIP_INFO;
+ 
+ extern QUEUE master_q;
+--- a/uqm-0.8.0/src/uqm/outfit.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/outfit.c	2026-11-20 23:31:31.953340900 +0800
+@@ -33,6 +33,10 @@
+ #include "planets/planets.h"
+ 		// for xxx_DISASTER
+ #include "libs/graphics/gfx_common.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#	include "bottom.h"
++#endif
+ 
+ 
+ enum
+@@ -44,6 +48,30 @@
+ 	OUTFIT_DOFUEL
+ };
+ 
++#ifdef UQM_3DS
++// [3DS port] As the Super Melee flagship editor (meleeFlagshipEditing),
++// this screen shows only what matters in a battle: no menu (it opens on
++// the module slots, and backing out of them leaves), no fuel, landers,
++// money, captain or crew count. What the bars along the top say:
++static UNICODE editorMessage[] = "Super Melee Flagship";
++static UNICODE editorTitle[] = "Editor";
++
++// Leaves the screen: DoOutfit's way out, also taken by the editor.
++static BOOLEAN
++OutfitDone (MENU_STATE *pMS)
++{
++	DestroyDrawable (ReleaseDrawable (pMS->CurFrame));
++	pMS->CurFrame = 0;
++	DestroyDrawable (ReleaseDrawable (pMS->ModuleFrame));
++	pMS->ModuleFrame = 0;
++
++	SetNamingCallback (NULL);
++	UQM3DS_BottomOutfitting (FALSE);
++
++	return (FALSE);
++}
++#endif
++
+ 
+ static void
+ DrawModuleStrings (MENU_STATE *pMS, BYTE NewModule)
+@@ -90,6 +118,10 @@
+ 		SetContextFont (TinyFont);
+ 		SetContextForeGroundColor (
+ 				BUILD_COLOR (MAKE_RGB15 (0x00, 0x1F, 0x00), 0x02));
++#ifdef UQM_3DS
++		// [3DS port] No price in the flagship editor.
++		if (!meleeFlagshipEditing)
++#endif
+ 		font_DrawText (&t);
+ 	}
+ 	UnbatchGraphics ();
+@@ -172,6 +204,23 @@
+ 	}
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] The flagship editor has no landers: the empty bays painted
++// on the outfitting picture are covered up.
++static void
++CoverLanderBays (void)
++{
++	RECT r;
++
++	r.corner.x = LANDER_X - 2;
++	r.corner.y = LANDER_Y - 2;
++	r.extent.width = LANDER_WIDTH * MAX_LANDERS + 2;
++	r.extent.height = 13 + 4;
++	SetContextForeGroundColor (BLACK_COLOR);
++	DrawFilledRectangle (&r);
++}
++#endif
++
+ static BOOLEAN
+ DoInstallModule (MENU_STATE *pMS)
+ {
+@@ -379,6 +428,11 @@
+ 		}
+ 		else
+ 		{
++#ifdef UQM_3DS
++			// [3DS port] The flagship editor has no menu to go back to.
++			if (meleeFlagshipEditing)
++				return OutfitDone (pMS);
++#endif
+ 			SetContext (StatusContext);
+ 			DrawMenuStateStrings (PM_FUEL, pMS->CurState = OUTFIT_MODULES);
+ 			SetFlashRect (SFR_MENU_3DO);
+@@ -416,6 +470,12 @@
+ 					if (NewState == EMPTY_SLOT + 2)
+ 						NewItem = NUM_BOMB_MODULES;
+ 				}
++#ifdef UQM_3DS
++				// [3DS port] The flagship editor has no landers.
++				if (meleeFlagshipEditing && NewState == EMPTY_SLOT + 3)
++					NewState = PulsedInputState.menu[KEY_MENU_UP] ?
++							EMPTY_SLOT + 2 : EMPTY_SLOT;
++#endif
+ 				pMS->delta_item = NewItem;
+ 			}
+ 			else if (PulsedInputState.menu[KEY_MENU_LEFT] ||
+@@ -631,8 +691,18 @@
+ 			SetTransitionSource (NULL);
+ 			BatchGraphics ();
+ 			DrawSISFrame ();
++#ifdef UQM_3DS
++			if (meleeFlagshipEditing)
++			{
++				DrawSISMessage (editorMessage);
++				DrawSISTitle (editorTitle);
++			}
++			else
++#endif
++			{
+ 			DrawSISMessage (GAME_STRING (STARBASE_STRING_BASE + 2));
+ 			DrawSISTitle (GAME_STRING (STARBASE_STRING_BASE));
++			}
+ 
+ 			SetContext (SpaceContext);
+ 
+@@ -667,6 +737,12 @@
+ 							num_frames, FALSE);
+ 			}
+ 			RedistributeFuel ();
++#ifdef UQM_3DS
++			if (meleeFlagshipEditing)
++				CoverLanderBays ();
++			else
++#endif
++			{
+ 			DisplayLanders (pMS);
+ 			if (GET_GAME_STATE (CHMMR_BOMB_STATE) < 3)
+ 			{
+@@ -688,7 +764,11 @@
+ 				if (ShieldFlags & (1 << LAVASPOT_DISASTER))
+ 					DrawStamp (&s);
+ 			}
++			}
+ 
++#ifdef UQM_3DS
++			if (!meleeFlagshipEditing)
++#endif
+ 			DrawMenuStateStrings (PM_FUEL, pMS->CurState);
+ 			DrawFlagshipName (FALSE);
+ 			if (optWhichFonts == OPT_PC)
+@@ -698,6 +778,18 @@
+ 			PlayMusic (pMS->hMusic, TRUE, 1);
+ 			UnbatchGraphics ();
+ 			
++#ifdef UQM_3DS
++			// [3DS port] The bottom screen shows the flagship's card.
++			UQM3DS_BottomOutfitting (TRUE);
++			if (meleeFlagshipEditing)
++			{	// The editor opens on the module slots.
++				pMS->CurState = EMPTY_SLOT + 2;
++				pMS->delta_item = 0;
++				pMS->first_item.y = 0;
++				pMS->Initialized = 0;
++				return DoInstallModule (pMS);
++			}
++#endif
+ 			SetFlashRect (SFR_MENU_3DO);
+ 
+ 			GLOBAL_SIS (FuelOnBoard) =
+@@ -720,6 +812,9 @@
+ 		else
+ 		{
+ ExitOutfit:
++#ifdef UQM_3DS
++			return OutfitDone (pMS);
++#else
+ 			DestroyDrawable (ReleaseDrawable (pMS->CurFrame));
+ 			pMS->CurFrame = 0;
+ 			DestroyDrawable (ReleaseDrawable (pMS->ModuleFrame));
+@@ -728,6 +823,7 @@
+ 			SetNamingCallback (NULL);
+ 
+ 			return (FALSE);
++#endif
+ 		}
+ 	}
+ 	else if (PulsedInputState.menu[KEY_MENU_SELECT])
+@@ -759,6 +855,12 @@
+ 				DoInstallModule (pMS);
+ 				break;
+ 			case OUTFIT_SAVELOAD:
++#ifdef UQM_3DS
++				// [3DS port] As the Super Melee flagship editor there is
++				// no campaign to save, and loading one would start it.
++				if (meleeFlagshipEditing)
++					break;
++#endif
+ 				// Clearing FlashRect is not necessary
+ 				if (!GameOptions ())
+ 					goto ExitOutfit;
+--- a/uqm-0.8.0/src/uqm/pickship.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/pickship.c	2026-11-20 23:34:14.514473600 +0800
+@@ -32,6 +32,9 @@
+ #include "setup.h"
+ #include "sounds.h"
+ #include "libs/mathlib.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#endif
+ 
+ 
+ #define NUM_PICK_SHIP_ROWS 2
+@@ -165,6 +168,24 @@
+ 			}
+ 
+ 			pMS->CurFrame = (FRAME)hBattleShip;
++#ifdef UQM_3DS
++			{	// [3DS port] The bottom screen shows the card of the ship
++				// under the cursor, with the crew it has.
++				int species = NO_ID;
++				int crew = 0;
++
++				if (hBattleShip)
++				{
++					StarShipPtr = LockStarShip (&race_q[0], hBattleShip);
++					species = StarShipPtr->SpeciesID;
++					crew = (StarShipPtr->captains_name_index == 0) ?
++							GLOBAL_SIS (CrewEnlisted) + 1  // and the captain
++							: StarShipPtr->crew_level;
++					UnlockStarShip (&race_q[0], hBattleShip);
++				}
++				UQM3DS_BottomPick (RPG_PLAYER_NUM, species, crew);
++			}
++#endif
+ 
+ 			SetContextForeGroundColor (BLACK_COLOR);
+ 			r.corner.x = pMS->flash_rect1.corner.x + 6;
+@@ -277,6 +298,10 @@
+ 
+ 		SetMenuSounds (MENU_SOUND_ARROWS, MENU_SOUND_SELECT);
+ 		DoInput (&MenuState, FALSE);
++#ifdef UQM_3DS
++		// [3DS port] The picking is over.
++		UQM3DS_BottomPick (RPG_PLAYER_NUM, UQM3DS_PICK_DONE, 0);
++#endif
+ 
+ 		SetFlashRect (NULL);
+ 
+--- a/uqm-0.8.0/src/uqm/planets/pstarmap.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/planets/pstarmap.c	2026-11-20 23:55:49.810780000 +0800
+@@ -558,6 +558,72 @@
+ 	}
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] Draws the star map exactly as the star map screen shows it
++// (grid, fuel range, known spheres of influence, stars, auto-pilot
++// course), without the cursor, for the bottom screen. mapContext's
++// foreground frame must be SIS_SCREEN_WIDTH x SIS_SCREEN_HEIGHT with no
++// clip rectangle. center and zoom pick the view (zoom 0 shows everything).
++// The numPts universe coordinates in pts are converted to map pixels in
++// place. The star map screen's own view settings are left as they were,
++// so this is safe to call while that screen is open. Game thread only;
++// needs MiscDataFrame, and CurStarDescPtr unless in HyperSpace or
++// QuasiSpace.
++void
++UQM3DS_DrawStarMap (CONTEXT mapContext, POINT center, int zoom,
++		POINT *pts, COUNT numPts)
++{
++	const POINT savedOrigin = mapOrigin;
++	const int savedZoom = zoomLevel;
++	const FRAME savedFrame = StarMapFrame;
++	const BOOLEAN savedTransition = transition_pending;
++	const CONTEXT savedSpaceContext = SpaceContext;
++	CONTEXT oldContext;
++	COUNT i;
++
++	mapOrigin = center;
++	zoomLevel = zoom;
++	StarMapFrame = SetAbsFrameIndex (MiscDataFrame, 48);
++	transition_pending = FALSE;
++	SpaceContext = mapContext;
++
++	oldContext = SetContext (mapContext);
++	DrawStarMap (0, (RECT*)-1);
++	SetContext (oldContext);
++
++	for (i = 0; i < numPts; ++i)
++	{
++		const POINT u = pts[i];
++		pts[i].x = UNIVERSE_TO_DISPX (u.x);
++		pts[i].y = UNIVERSE_TO_DISPY (u.y);
++	}
++
++	SpaceContext = savedSpaceContext;
++	transition_pending = savedTransition;
++	StarMapFrame = savedFrame;
++	zoomLevel = savedZoom;
++	mapOrigin = savedOrigin;
++}
++
++// [3DS port] Where a point of the universe is, in map pixels, on a map
++// drawn by UQM3DS_DrawStarMap() with this center and zoom.
++POINT
++UQM3DS_StarMapPixel (POINT center, int zoom, POINT universe)
++{
++	const POINT savedOrigin = mapOrigin;
++	const int savedZoom = zoomLevel;
++	POINT pt;
++
++	mapOrigin = center;
++	zoomLevel = zoom;
++	pt.x = UNIVERSE_TO_DISPX (universe.x);
++	pt.y = UNIVERSE_TO_DISPY (universe.y);
++	zoomLevel = savedZoom;
++	mapOrigin = savedOrigin;
++	return pt;
++}
++#endif  /* UQM_3DS */
++
+ static void
+ EraseCursor (COORD curs_x, COORD curs_y)
+ {
+--- a/uqm-0.8.0/src/uqm/planets/solarsys.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/planets/solarsys.c	2026-11-21 17:18:35.523719900 +0800
+@@ -47,6 +47,9 @@
+ #include "libs/mathlib.h"
+ #include "libs/log.h"
+ #include "libs/misc.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#endif
+ 
+ 
+ //#define DEBUG_SOLARSYS
+@@ -1123,6 +1126,11 @@
+ 	locChange = CheckShipLocation (&newRadius);
+ 	if (locChange)
+ 	{
++#ifdef UQM_3DS
++		// [3DS port] The view jumps: nothing moves on from before, or
++		// (below) in between until the next step.
++		Tween_Invalidate ();
++#endif
+ 		if (playerInInnerSystem ())
+ 		{	// Entering inner system
+ 			DrawSystemTransition (TRUE);
+@@ -1135,6 +1143,9 @@
+ 		{	// Zooming outer system
+ 			ScaleSystem (newRadius);
+ 		}
++#ifdef UQM_3DS
++		Tween_Invalidate ();
++#endif
+ 	}
+ 	else
+ 	{	// Just flying around, minding own business..
+@@ -2009,9 +2020,25 @@
+ 	else
+ 	{
+ 		assert (pSS->InIpFlight);
++#ifdef UQM_3DS
++		// [3DS port] Flying in a solar system: the bottom screen's map
++		// takes L and R for its zoom.
++		UQM3DS_BottomFlying ();
++#endif
+ 		IP_frame ();
++#ifdef UQM_3DS
++		if (optSmoothMotion)
++		{	// [3DS port] Pictures in between the steps, drawn while
++			// waiting for the next one (see process.c).
++			NextTime = Tween_Wait (NextTime, IP_FRAME_RATE,
++					RestoreSystemView) + IP_FRAME_RATE;
++		}
++		else
++#endif
++		{
+ 		SleepThreadUntil (NextTime);
+ 		NextTime = GetTimeCounter () + IP_FRAME_RATE;
++		}
+ 	}
+ 
+ 	return (!(GLOBAL (CurrentActivity)
+--- a/uqm-0.8.0/src/uqm/process.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/process.c	2026-11-21 21:54:50.897558400 +0800
+@@ -33,6 +33,9 @@
+ #include "libs/graphics/gfx_common.h"
+ #include "libs/log.h"
+ #include "libs/misc.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#endif
+ 
+ 
+ //#define DEBUG_PROCESS
+@@ -44,6 +47,103 @@
+ SIZE zoom_out = 1 << ZOOM_SHIFT;
+ static SIZE opt_max_zoom_out;
+ 
++#ifdef UQM_3DS
++// [3DS port] In-between frames.
++//
++// The game moves everything one step at a time, 24 steps a second in
++// battle and HyperSpace and 30 in a solar system, and draws a picture only
++// after each step. Speeds, turning and weapons are all counted in steps,
++// so the steps cannot come more often without changing the game. Instead,
++// until the next step is due, Tween_Wait() draws the picture again at every
++// refresh of the screen, with everything between where the last two steps
++// put it: everything is shown a step late, moving evenly from one place
++// the game really gave it to the next. A step's own picture is drawn the
++// same way, for the refresh it is drawn at, which comes up to one refresh
++// after the step was due. Something new starts from where its velocity
++// says it came from. (Guessing ahead instead, by velocity, made things
++// shake on a console: whatever the guess got wrong, the next step put
++// right with a jump back, 24 times a second.)
++//
++// None of this changes the game: the pictures are drawn from a copy of the
++// display list, so the game's own coordinates are never touched, and the
++// steps come exactly as often as before (see Tween_Wait()).
++
++#define TWEEN_SHIFT     8
++		// motion is kept in 1/256 of a pixel, and the time in 1/256 of a step
++#define TWEEN_MAX_JUMP  32
++		// pixels; anything that moved further than that in one step jumped
++		// (wrapped around the arena, teleported) rather than moved
++#define TWEEN_NEAR_SHIP 64
++		// pixels; something new that starts this close to its ship (a
++		// laser, a shot) moves with the ship in its first step
++#define TWEEN_MAX_JOLT  12
++		// pixels a step; the view scrolling that much faster or slower
++		// than in the step before jumped (a ship teleported or warped in)
++
++typedef struct
++{
++	DWORD step;
++			// the step that last drew it
++	DWORD noted;
++			// the step in which it was an element's
++	BOOLEAN fresh;
++			// given to a new element since it was last drawn
++	BOOLEAN fine;
++			// fx and fy were worked out in this step
++	GRAPHICS_PRIM type;
++	POINT at[2];
++			// where the step drew it (both ends, for a line)
++	SDWORD bx[2], by[2];
++			// the same, in 1/256 pixel: from the element's own position
++			// where there is one, so that rounding to whole pixels comes
++			// out the same in every picture
++	SDWORD fx, fy;
++			// the element's position in 1/256 pixel
++	SDWORD vx, vy;
++			// the element's velocity plus the scrolling, 1/256 pixel a step
++	COUNT owner;
++			// the display prim of the ship the element belongs to, if any
++			// (else MAX_DISPLAY_PRIMS)
++	BOOLEAN withOwner;
++			// new in this step: moved in between as its ship is
++	SDWORD dx[2], dy[2];
++			// how it is moved in between, 1/256 pixel a step
++} TWEEN_PRIM;
++
++static TWEEN_PRIM tween[MAX_DISPLAY_PRIMS];
++static PRIMITIVE tweenPrims[MAX_DISPLAY_PRIMS];
++		// the copy of the display list that the pictures are drawn from
++static PRIM_LINKS tweenLinks;
++static DWORD tweenSerial = 1;
++		// counts steps (from 2, so that a primitive no step has drawn,
++		// whose "step" is 0, never looks as if the last step drew it)
++static SIZE tweenZoom;
++static POINT tweenScroll;
++		// how far the last step scrolled the view, in world units
++static SDWORD tweenScrollX, tweenScrollY;
++		// the same in 1/256 pixel, from the step before
++static BOOLEAN tweenCanDraw;
++		// the last step can be drawn in between
++static BOOLEAN tweenTimed;
++		// Tween_Wait() timed the coming step
++static TimeCount tweenDue;
++		// when the coming step was due
++static TimeCount tweenFrameTime;
++		// the refresh that the coming step is drawn for
++static TimeCount tweenSnapTime;
++		// when the last step was due
++static TimeCount tweenPeriod;
++		// the time from step to step
++static SDWORD tweenLateAvg;
++		// how late the steps start, in 1/16 of a timer tick, averaged
++static TimeCount tweenRestUntil;
++		// no pictures in between until then
++#define TWEEN_LATE_LIMIT  (ONE_SECOND * 19 / 1000)
++		// later than that on average, steps are not getting their time:
++		// with a step due somewhere between two refreshes, a step that
++		// gets its time starts less than a refresh (1/60 s) late
++#endif
++
+ #if 0
+ static inline void
+ CALC_ZOOM_STUFF (COUNT* idx, COUNT* sc)
+@@ -91,6 +191,12 @@
+ 			log_add (log_Error, "AllocElement: Out of display prims!");
+ 			explode ();
+ 		}
++#ifdef UQM_3DS
++		// [3DS port] Whatever had this primitive before, this is not it:
++		// its last move says nothing about this one's.
++		if (ElementPtr->PrimIndex < MAX_DISPLAY_PRIMS)
++			tween[ElementPtr->PrimIndex].fresh = TRUE;
++#endif
+ 		SetPrimType (&DisplayArray[ElementPtr->PrimIndex], NO_PRIM);
+ 		UnlockElement (hElement);
+ 	}
+@@ -795,6 +901,381 @@
+ 	}
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] In-between frames, continued (see the top of this file).
++
++// A motion in velocity units (1/32 world unit) as 1/256 pixel, at the
++// present zoom.
++static SDWORD
++TweenToDisplay (SDWORD v)
++{
++	if (optMeleeScale == TFB_SCALE_STEP)
++		return v * (1 << (TWEEN_SHIFT - VELOCITY_SHIFT))
++				/ (1 << (zoom_out + ONE_SHIFT));
++	else
++		return v * (1 << (TWEEN_SHIFT + ZOOM_SHIFT - VELOCITY_SHIFT))
++				/ (zoom_out << ONE_SHIFT);
++}
++
++// CalcDisplayCoord(), in 1/256 pixel.
++static SDWORD
++TweenFine (COORD c, COORD orgc)
++{
++	const SDWORD d = (SDWORD) c - (SDWORD) orgc;
++
++	if (optMeleeScale == TFB_SCALE_STEP)
++		return (d * (1 << TWEEN_SHIFT)) >> (zoom_out + ONE_SHIFT);
++	else
++		return d * (1 << (ZOOM_SHIFT + TWEEN_SHIFT))
++				/ (zoom_out << ONE_SHIFT);
++}
++
++// Called by PostProcessQueue() for every element that stays in play,
++// after it has been placed: notes where exactly it is, and how far its
++// velocity and the scrolling of the view move it in a step (for something
++// new, which has no last place to come from).
++static void
++TweenNoteElement (ELEMENT *ElementPtr, GRAPHICS_PRIM type)
++{
++	TWEEN_PRIM *t;
++	SIZE vx = 0;
++	SIZE vy = 0;
++
++	if (ElementPtr->PrimIndex >= MAX_DISPLAY_PRIMS)
++		return;
++	t = &tween[ElementPtr->PrimIndex];
++	if (!(ElementPtr->state_flags & IGNORE_VELOCITY))
++		GetCurrentVelocityComponents (&ElementPtr->velocity, &vx, &vy);
++	t->noted = tweenSerial;
++	t->owner = MAX_DISPLAY_PRIMS;
++	if (!(ElementPtr->state_flags & PLAYER_SHIP))
++	{	// Its ship, if it is a ship's (a shot, a laser, a fighter).
++		STARSHIP *StarShipPtr;
++
++		GetElementStarShip (ElementPtr, &StarShipPtr);
++		if (StarShipPtr != NULL && StarShipPtr->hShip)
++		{
++			ELEMENT *ShipPtr;
++
++			LockElement (StarShipPtr->hShip, &ShipPtr);
++			if (ShipPtr != ElementPtr)
++				t->owner = ShipPtr->PrimIndex;
++			UnlockElement (StarShipPtr->hShip);
++		}
++	}
++	t->vx = TweenToDisplay ((SDWORD) vx
++			+ WORLD_TO_VELOCITY ((SDWORD) tweenScroll.x));
++	t->vy = TweenToDisplay ((SDWORD) vy
++			+ WORLD_TO_VELOCITY ((SDWORD) tweenScroll.y));
++	// A line's ends come from two positions; it keeps whole pixels.
++	t->fine = (type != LINE_PRIM);
++	if (t->fine)
++	{
++		t->fx = TweenFine (ElementPtr->current.location.x, SpaceOrg.x);
++		t->fy = TweenFine (ElementPtr->current.location.y, SpaceOrg.y);
++	}
++}
++
++static BOOLEAN
++TweenNear (POINT a, POINT b)
++{
++	return a.x - b.x <= TWEEN_MAX_JUMP && b.x - a.x <= TWEEN_MAX_JUMP
++			&& a.y - b.y <= TWEEN_MAX_JUMP && b.y - a.y <= TWEEN_MAX_JUMP;
++}
++
++// Called by RedrawQueue() once a step has built the display list: copies
++// the list, and works out how each thing in it moves in between.
++static void
++TweenSnapshot (VIEW_STATE view_state, BOOLEAN timed)
++{
++	const BOOLEAN sameZoom = (zoom_out == tweenZoom);
++	COUNT p;
++	COUNT n;
++
++	const BOOLEAN galaxy = LOBYTE (GLOBAL (CurrentActivity)) <= IN_HYPERSPACE;
++			// the stars of MoveGalaxy() are in the list
++	const SDWORD scrollX =
++			TweenToDisplay (WORLD_TO_VELOCITY ((SDWORD) tweenScroll.x));
++	const SDWORD scrollY =
++			TweenToDisplay (WORLD_TO_VELOCITY ((SDWORD) tweenScroll.y));
++	const SDWORD joltX = scrollX - tweenScrollX;
++	const SDWORD joltY = scrollY - tweenScrollY;
++
++	tweenZoom = zoom_out;
++	tweenLinks = DisplayLinks;
++	tweenSnapTime = timed ? tweenDue : GetTimeCounter ();
++	tweenScrollX = scrollX;
++	tweenScrollY = scrollY;
++	// A zoom redraws everything at a new scale: nothing to move. Nor when
++	// the view jumped (a ship warped in, say): it will not go on like that.
++	tweenCanDraw = optSmoothMotion && view_state != VIEW_CHANGE
++			&& scrollX <= (TWEEN_MAX_JUMP << TWEEN_SHIFT)
++			&& -scrollX <= (TWEEN_MAX_JUMP << TWEEN_SHIFT)
++			&& scrollY <= (TWEEN_MAX_JUMP << TWEEN_SHIFT)
++			&& -scrollY <= (TWEEN_MAX_JUMP << TWEEN_SHIFT)
++			&& joltX <= (TWEEN_MAX_JOLT << TWEEN_SHIFT)
++			&& -joltX <= (TWEEN_MAX_JOLT << TWEEN_SHIFT)
++			&& joltY <= (TWEEN_MAX_JOLT << TWEEN_SHIFT)
++			&& -joltY <= (TWEEN_MAX_JOLT << TWEEN_SHIFT);
++	if (!optSmoothMotion)
++		return;
++
++	for (p = GetPredLink (DisplayLinks), n = 0; p != END_OF_LIST;
++			p = GetSuccLink (GetPrimLinks (&DisplayArray[p])))
++	{
++		TWEEN_PRIM *t;
++		const PRIMITIVE *prim;
++		GRAPHICS_PRIM type;
++		POINT a, b;
++		SDWORD bx[2], by[2];
++		BOOLEAN owned;
++
++		if (p >= MAX_DISPLAY_PRIMS || ++n > MAX_DISPLAY_PRIMS)
++		{	// Not a list this can follow; draw nothing in between.
++			tweenCanDraw = FALSE;
++			return;
++		}
++		t = &tween[p];
++		t->withOwner = FALSE;
++		prim = &DisplayArray[p];
++		type = GetPrimType (prim);
++		a = prim->Object.Point;
++				// also a stamp's origin and the first end of a line
++		b = (type == LINE_PRIM) ? prim->Object.Line.second : a;
++		owned = (t->noted == tweenSerial);
++
++		bx[0] = (SDWORD) a.x * (1 << TWEEN_SHIFT);
++		by[0] = (SDWORD) a.y * (1 << TWEEN_SHIFT);
++		bx[1] = (SDWORD) b.x * (1 << TWEEN_SHIFT);
++		by[1] = (SDWORD) b.y * (1 << TWEEN_SHIFT);
++		if (owned && t->fine && (t->fx >> TWEEN_SHIFT) == a.x
++				&& (t->fy >> TWEEN_SHIFT) == a.y)
++		{	// Exactly where in that pixel.
++			bx[0] = bx[1] = t->fx;
++			by[0] = by[1] = t->fy;
++		}
++
++		if (type > LINE_PRIM)
++		{	// Text and rectangles stay put.
++			t->dx[0] = t->dy[0] = t->dx[1] = t->dy[1] = 0;
++		}
++		else if (sameZoom && !t->fresh && t->step + 1 == tweenSerial
++				&& t->type == type && TweenNear (a, t->at[0])
++				&& TweenNear (b, t->at[1]))
++		{	// From where the last step put it to where this one did.
++			t->dx[0] = bx[0] - t->bx[0];
++			t->dy[0] = by[0] - t->by[0];
++			t->dx[1] = bx[1] - t->bx[1];
++			t->dy[1] = by[1] - t->by[1];
++		}
++		else if (owned)
++		{	// New (or it jumped): from where its velocity and the
++			// scrolling say it came from. But a laser's "velocity" is
++			// its length and direction (weapon.c): a new laser only
++			// scrolls with the view, or it would be drawn a whole length
++			// back, out of the back of its ship. And something a ship has
++			// just made, next to it (a laser from its nose, a shot), moves
++			// with the ship in this step (below): drawn a step late, the
++			// ship is still on its way to where the shot starts.
++			if (type == LINE_PRIM)
++			{
++				t->dx[0] = t->dx[1] = scrollX;
++				t->dy[0] = t->dy[1] = scrollY;
++			}
++			else
++			{
++				t->dx[0] = t->dx[1] = t->vx;
++				t->dy[0] = t->dy[1] = t->vy;
++			}
++			t->withOwner = t->fresh && t->owner < MAX_DISPLAY_PRIMS
++					&& t->owner != p;
++		}
++		else if (galaxy)
++		{	// A star, after a jump of the view: as the view scrolled.
++			t->dx[0] = t->dx[1] = GalaxyStarMotion (p, tweenScroll.x);
++			t->dy[0] = t->dy[1] = GalaxyStarMotion (p, tweenScroll.y);
++		}
++		else
++		{
++			t->dx[0] = t->dy[0] = t->dx[1] = t->dy[1] = 0;
++		}
++		t->at[0] = a;
++		t->at[1] = b;
++		t->bx[0] = bx[0];
++		t->by[0] = by[0];
++		t->bx[1] = bx[1];
++		t->by[1] = by[1];
++		t->type = type;
++		t->step = tweenSerial;
++		t->fresh = FALSE;
++		t->fine = FALSE;
++		tweenPrims[p] = *prim;
++	}
++
++	// The new things of ships move as their ships do in this step (their
++	// ships' moves are all worked out by now).
++	for (p = GetPredLink (DisplayLinks); p != END_OF_LIST;
++			p = GetSuccLink (GetPrimLinks (&DisplayArray[p])))
++	{
++		TWEEN_PRIM *t = &tween[p];
++		const TWEEN_PRIM *ship;
++
++		if (!t->withOwner)
++			continue;
++		t->withOwner = FALSE;
++		ship = &tween[t->owner];
++		if (ship->step != tweenSerial || ship->type != STAMP_PRIM)
++			continue;  // its ship is not drawn: as it is
++		if (t->at[0].x - ship->at[0].x > TWEEN_NEAR_SHIP
++				|| ship->at[0].x - t->at[0].x > TWEEN_NEAR_SHIP
++				|| t->at[0].y - ship->at[0].y > TWEEN_NEAR_SHIP
++				|| ship->at[0].y - t->at[0].y > TWEEN_NEAR_SHIP)
++			continue;  // not by its ship (an explosion where a shot hit)
++		t->dx[0] = t->dx[1] = ship->dx[0];
++		t->dy[0] = t->dy[1] = ship->dy[0];
++	}
++}
++
++// The pixel that "base" (1/256 pixel), moving "d" a step, is in "alpha"
++// into the step. Rounded down, as CalcDisplayCoord() does.
++static COORD
++TweenPos (SDWORD base, SDWORD d, SDWORD alpha)
++{
++	return (COORD) ((base + ((d * alpha) >> TWEEN_SHIFT)) >> TWEEN_SHIFT);
++}
++
++// Puts the copy of the display list where things are "alpha" (in 1/256 of
++// a step) after the last step.
++static void
++TweenPlace (SDWORD alpha)
++{
++	COUNT p;
++	COUNT n;
++
++	for (p = GetPredLink (tweenLinks), n = 0;
++			p != END_OF_LIST && n < MAX_DISPLAY_PRIMS;
++			p = GetSuccLink (GetPrimLinks (&tweenPrims[p])), ++n)
++	{
++		const TWEEN_PRIM *t = &tween[p];
++		PRIMITIVE *prim = &tweenPrims[p];
++		// A step late: at the start of a step where the last one put it,
++		// at its end where this one did.
++		const SDWORD a = alpha - (1 << TWEEN_SHIFT);
++
++		prim->Object.Point.x = TweenPos (t->bx[0], t->dx[0], a);
++		prim->Object.Point.y = TweenPos (t->by[0], t->dy[0], a);
++		if (t->type == LINE_PRIM)
++		{
++			prim->Object.Line.second.x = TweenPos (t->bx[1], t->dx[1], a);
++			prim->Object.Line.second.y = TweenPos (t->by[1], t->dy[1], a);
++		}
++	}
++}
++
++// How far it is from the last step to the time "at", in 1/256 of a step;
++// at most one step.
++static SDWORD
++TweenAlpha (TimeCount at)
++{
++	SDWORD a = (SDWORD) (at - tweenSnapTime);
++
++	if (a <= 0 || tweenPeriod == 0)
++		return 0;
++	a = (a << TWEEN_SHIFT) / (SDWORD) tweenPeriod;
++	return a < (1 << TWEEN_SHIFT) ? a : (1 << TWEEN_SHIFT);
++}
++
++TimeCount
++Tween_Wait (TimeCount due, TimeCount period, void (*background) (void))
++{
++	TimeCount now = GetTimeCounter ();
++
++	tweenPeriod = period;
++	if ((SDWORD) (now - due) > (SDWORD) period)
++	{	// More than a step behind (after a pause or a slow step): carry
++		// on from now instead of rushing through steps to catch up.
++		due = now;
++	}
++
++	// Steps start at a refresh, as do the pictures in between, so that
++	// every picture is drawn for the refresh it will be shown at. The
++	// steps still come every "period" on average.
++	for (;;)
++	{
++		CONTEXT oldContext;
++		COUNT index, scale;
++		SDWORD alpha;
++
++		UQM3DS_WaitForVBlank ();
++		now = GetTimeCounter ();
++#ifdef UQM3DS_DEBUG_TOOLS
++		UQM3DS_TweenTrace ('v', now, 0);
++#endif
++		if ((SDWORD) (now - due) >= 0
++				|| (GLOBAL (CurrentActivity) & CHECK_ABORT))
++			break;
++		if (!tweenCanDraw || (SDWORD) (now - tweenRestUntil) < 0)
++			continue;
++		if (DrawCommandQueue.Size != 0)
++		{	// The main thread is still drawing the last picture; do not
++			// give it another (on a slow console, fewer pictures in
++			// between rather than slower steps).
++#ifdef UQM3DS_DEBUG_TOOLS
++			++UQM3DS_tweensSkipped;
++			UQM3DS_TweenTrace ('x', now, TweenAlpha (now));
++#endif
++			continue;
++		}
++
++		alpha = TweenAlpha (now);
++		oldContext = SetContext (SpaceContext);
++		BatchGraphics ();
++		if (background != NULL)
++			background ();
++		if (optMeleeScale != TFB_SCALE_STEP)
++		{
++			CALC_ZOOM_STUFF (&index, &scale);
++			SetGraphicScale (scale);
++		}
++		TweenPlace (alpha);
++		DrawBatch (tweenPrims, tweenLinks, 0);
++		SetGraphicScale (0);
++		UnbatchGraphics ();
++		SetContext (oldContext);
++#ifdef UQM3DS_DEBUG_TOOLS
++		++UQM3DS_tweensDrawn;
++		UQM3DS_TweenTrace ('b', now, alpha);
++#endif
++	}
++
++	// If the steps keep starting late, the console has no time to spare
++	// for the pictures in between (this is meant for the slower Old 3DS):
++	// leave them out for a while rather than slow the game down.
++	tweenLateAvg += ((SDWORD) (now - due) * 16 - tweenLateAvg) / 8;
++	if (tweenLateAvg > TWEEN_LATE_LIMIT * 16)
++	{
++		tweenRestUntil = now + 2 * ONE_SECOND;
++		tweenLateAvg = 0;
++#ifdef UQM3DS_DEBUG_TOOLS
++		log_add (log_Debug, "[3ds] steps running late: no in-between "
++				"frames for 2 seconds");
++#endif
++	}
++
++	tweenDue = due;
++	tweenFrameTime = now;
++	tweenTimed = TRUE;
++	return due;
++}
++
++void
++Tween_Invalidate (void)
++{
++	++tweenSerial;
++	tweenCanDraw = FALSE;
++}
++#endif
++
+ static void
+ PostProcessQueue (VIEW_STATE view_state, SIZE scroll_x,
+ 		SIZE scroll_y)
+@@ -967,6 +1448,12 @@
+ 			}
+ 
+ 			PostProcess (ElementPtr);
++#ifdef UQM_3DS
++			// [3DS port] After its postprocess function, which may still
++			// change its velocity.
++			if (optSmoothMotion && ObjType < NUM_PRIMS)
++				TweenNoteElement (ElementPtr, ObjType);
++#endif
+ 
+ 			if (ObjType < NUM_PRIMS)
+ 				InsertPrim (&DisplayLinks, ElementPtr->PrimIndex, END_OF_LIST);
+@@ -999,6 +1486,10 @@
+ 	}
+ 
+ 	ReinitQueue (&disp_q);
++#ifdef UQM_3DS
++	// [3DS port] A new display list: nothing in it has moved yet.
++	Tween_Invalidate ();
++#endif
+ 
+ 	for (i = 0; i < MAX_DISPLAY_PRIMS; ++i)
+ 		SetPrimLinks (&DisplayArray[i], END_OF_LIST, i + 1);
+@@ -1014,11 +1505,25 @@
+ {
+ 	SIZE scroll_x, scroll_y;
+ 	VIEW_STATE view_state;
++#ifdef UQM_3DS
++	// [3DS port] Whether Tween_Wait() timed this step.
++	const BOOLEAN timed = tweenTimed;
++
++	tweenTimed = FALSE;
++#endif
+ 
+ 	SetContext (StatusContext);
+ 
+ 	view_state = PreProcessQueue (&scroll_x, &scroll_y);
++#ifdef UQM_3DS
++	++tweenSerial;
++	tweenScroll.x = scroll_x;
++	tweenScroll.y = scroll_y;
++#endif
+ 	PostProcessQueue (view_state, scroll_x, scroll_y);
++#ifdef UQM_3DS
++	TweenSnapshot (view_state, timed);
++#endif
+ 
+ 	if (optStereoSFX)
+ 		UpdateSoundPositions ();
+@@ -1045,14 +1550,39 @@
+ 				SetGraphicScale (scale);
+ 			}
+ 
++#ifdef UQM_3DS
++			if (skip_frames != 0)
++				tweenCanDraw = FALSE;
++			if (tweenCanDraw && timed)
++			{	// [3DS port] As things are at the refresh this picture
++				// is drawn for, like the pictures in between.
++				TweenPlace (TweenAlpha (tweenFrameTime));
++				DrawBatch (tweenPrims, tweenLinks, 0);
++#ifdef UQM3DS_DEBUG_TOOLS
++				UQM3DS_TweenTrace ('s', tweenFrameTime,
++						TweenAlpha (tweenFrameTime));
++#endif
++			}
++			else
++#endif
+ 			DrawBatch (DisplayArray, DisplayLinks, 0);//BATCH_BUILD_PAGE);
+ 			SetGraphicScale (0);
++#ifdef UQM3DS_DEBUG_TOOLS
++			++UQM3DS_stepsDrawn;
++#endif
+ 		}
++#ifdef UQM_3DS
++		else
++			tweenCanDraw = FALSE;
++#endif
+ 
+ 		FlushSounds ();
+ 	}
+ 	else
+ 	{	// sfx queue needs to be flushed when aborting
++#ifdef UQM_3DS
++		tweenCanDraw = FALSE;
++#endif
+ 		ProcessSound ((SOUND)~0, NULL);
+ 		FlushSounds ();
+ 	}
+--- a/uqm-0.8.0/src/uqm/process.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/process.h	2026-11-21 17:18:35.406212000 +0800
+@@ -20,6 +20,9 @@
+ #include "libs/compiler.h"
+ #include "libs/gfxlib.h"
+ #include "element.h"
++#ifdef UQM_3DS
++#	include "libs/timelib.h"
++#endif
+ 
+ #if defined(__cplusplus)
+ extern "C" {
+@@ -30,6 +33,20 @@
+ extern void SetUpElement (ELEMENT *ElementPtr);
+ extern void InsertPrim (PRIM_LINKS *pLinks, COUNT primIndex, COUNT iPI);
+ 
++#ifdef UQM_3DS
++// [3DS port] In-between frames (see process.c). Instead of sleeping until
++// the next step is due at "due", the battle and solar system loops call
++// Tween_Wait(), which draws the last step's picture again, moved on, at
++// every screen refresh until then; "background" draws what is under the
++// display list (in SpaceContext). Returns when the step is taken to be
++// due: "due", or the present if that is more than a step behind.
++extern TimeCount Tween_Wait (TimeCount due, TimeCount period,
++		void (*background) (void));
++// After a step that jumped the view (a solar system zoom or a transition)
++// there is nothing to draw in between until the next step.
++extern void Tween_Invalidate (void);
++#endif
++
+ #if defined(__cplusplus)
+ }
+ #endif
+--- a/uqm-0.8.0/src/uqm/restart.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/restart.c	2026-11-20 03:05:52.850628700 +0800
+@@ -40,6 +40,10 @@
+ #include "uqmversion.h"
+ #include "libs/graphics/gfx_common.h"
+ #include "libs/inplib.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ enum
+@@ -139,6 +143,33 @@
+ 	{
+ 		return FALSE;
+ 	}
++#ifdef UQM_3DS
++	else if (UQM3DS_BottomMainMenu ())
++	{	// [3DS port] "Flagship editor" was touched on the bottom screen.
++		// The menu itself is a picture with its five entries painted
++		// in, so the sixth lives down there.
++		Flash_pause(pMS->flashContext);
++		Flash_setState(pMS->flashContext, FlashState_fadeIn,
++				(3 * ONE_SECOND) / 16);
++		StopMusic ();
++		MeleeFlagship_edit ();
++		if (GLOBAL (CurrentActivity) & CHECK_ABORT)
++			return FALSE;
++		SetMenuSounds (MENU_SOUND_UP | MENU_SOUND_DOWN,
++				MENU_SOUND_SELECT);
++		LastInputTime = GetTimeCounter ();
++		if (pMS->hMusic)
++			PlayMusic (pMS->hMusic, TRUE, 1);
++		SetTransitionSource (NULL);
++		BatchGraphics ();
++		DrawRestartMenuGraphic (pMS);
++		ScreenTransition (3, NULL);
++		DrawRestartMenu (pMS, pMS->CurState, pMS->CurFrame);
++		Flash_continue(pMS->flashContext);
++		UnbatchGraphics ();
++		return TRUE;
++	}
++#endif
+ 	else if (PulsedInputState.menu[KEY_MENU_SELECT])
+ 	{
+ 		switch (pMS->CurState)
+--- a/uqm-0.8.0/src/uqm/save.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/save.c	2026-11-20 02:16:19.812035300 +0800
+@@ -736,6 +736,9 @@
+ 	POINT pt;
+ 	STAR_DESC SD;
+ 	char file[PATH_MAX];
++#ifdef UQM_3DS
++	char tmpFile[PATH_MAX];
++#endif
+ 	if (CurStarDescPtr)
+ 		SD = *CurStarDescPtr;
+ 	else
+@@ -751,7 +754,16 @@
+ 
+ 	// Write the memory file to the actual savegame file.
+ 	sprintf (file, "uqmsave.%02u", which_game);
++#ifdef UQM_3DS
++	// [3DS port] Write a temporary file and swap it in once it is
++	// complete. Opening the save itself for writing empties it first, so
++	// a flat battery or a pulled SD card in mid-save would take the
++	// existing save with it.
++	sprintf (tmpFile, "uqmsave.%02u.tmp", which_game);
++	if ((out_fp = res_OpenResFile (saveDir, tmpFile, "wb")))
++#else
+ 	if ((out_fp = res_OpenResFile (saveDir, file, "wb")))
++#endif
+ 	{
+ 		io_ok = TRUE;
+ 		write_32 (out_fp, SAVEFILE_TAG);
+@@ -797,12 +809,30 @@
+ 		// Save out the Star Descriptor
+ 		SaveStarDesc (&SD, out_fp);
+ 		
++#ifdef UQM_3DS
++		// The last of the data is only written out here (e.g. card full).
++		if (uio_fclose (out_fp) != 0)
++			io_ok = FALSE;
++		if (!io_ok)
++		{
++			DeleteResFile (saveDir, tmpFile);
++			return FALSE;
++		}
++		// rename() does not replace an existing file on FAT.
++		DeleteResFile (saveDir, file);
++		if (uio_rename (saveDir, tmpFile, saveDir, file) != 0)
++		{
++			log_add (log_Error, "Could not rename %s to %s", tmpFile, file);
++			return FALSE;
++		}
++#else
+ 		res_CloseResFile (out_fp);
+ 		if (!io_ok)
+ 		{
+ 			DeleteResFile(saveDir, file);
+ 			return FALSE;
+ 		}
++#endif
+ 	}
+ 	else
+ 	{
+--- a/uqm-0.8.0/src/uqm/setup.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/setup.c	2026-11-21 17:21:00.631735500 +0800
+@@ -43,6 +43,10 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <string.h>
++#ifdef UQM_3DS
++#	include "texts.h"
++#	include "bottom.h"
++#endif
+ 
+ 
+ ACTIVITY LastActivity;
+@@ -115,6 +119,24 @@
+ 		return FALSE; // Must have at least one index in content dir
+ 
+ 	/* Load addons demanded by the current configuration. */
++#ifdef UQM_3DS
++	{	// [3DS port] The same, noting for the bottom screen what was found.
++		int music3do = 0, voice = 0, remix = 0;
++
++		if (opt3doMusic)
++			music3do = loadAddon ("3domusic") ? 1 : -1;
++		usingSpeech = optSpeech;
++		if (optSpeech)
++		{
++			voice = loadAddon ("3dovoice") ? 1 : -1;
++			if (voice < 0)
++				usingSpeech = FALSE;
++		}
++		if (optRemixMusic)
++			remix = loadAddon ("remix") ? 1 : -1;
++		UQM3DS_BottomNoteAddons (voice, music3do, remix);
++	}
++#else
+ 	if (opt3doMusic)
+ 	{
+ 		loadAddon ("3domusic");
+@@ -130,6 +152,7 @@
+ 	{
+ 		loadAddon ("remix");
+ 	}
++#endif
+ 
+ 	if (optWhichIntro == OPT_3DO)
+ 	{
+@@ -213,6 +236,10 @@
+ 	GameStrings = CaptureStringTable (LoadStringTable (STARCON_GAME_STRINGS));
+ 	if (GameStrings == 0)
+ 		return FALSE;
++#ifdef UQM_3DS
++	// [3DS port] "Press SPACE" and the like, in 3DS buttons.
++	UQM3DS_FixStrings (GameStrings);
++#endif
+ 
+ 	MicroFont = LoadFont (MICRO_FONT);
+ 	if (MicroFont == NULL)
+--- a/uqm-0.8.0/src/uqm/setupmenu.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/setupmenu.c	2026-11-21 17:19:48.268608900 +0800
+@@ -38,6 +38,9 @@
+ #include "resinst.h"
+ #include "nameref.h"
+ #include <math.h>
++#ifdef UQM_3DS
++#	include "texts.h"
++#endif
+ 
+ 
+ static STRING SetupTab;
+@@ -112,12 +115,20 @@
+ 	NULL };
+ 
+ static WIDGET *graphics_widgets[] = {
++#ifndef UQM_3DS
++	// [3DS port] Resolution, aspect, scaler and scanlines are left out:
++	// the screen is 320x240, and picking anything else would switch to
++	// the 640x480 scaled backend. The widgets still exist, so the saved
++	// values pass through unchanged.
+ 	(WIDGET *)(&choices[0]),
+ 	(WIDGET *)(&choices[23]),
++#endif
+ 	(WIDGET *)(&choices[10]),
+ 	(WIDGET *)(&sliders[3]),
++#ifndef UQM_3DS
+ 	(WIDGET *)(&choices[2]),
+ 	(WIDGET *)(&choices[3]),
++#endif
+ 	(WIDGET *)(&buttons[1]),
+ 	NULL };
+ 
+@@ -1214,8 +1225,12 @@
+ 	s.initialized = FALSE;
+ 	SetMenuSounds (MENU_SOUND_ARROWS, MENU_SOUND_SELECT);
+ 	SetupTab = CaptureStringTable (LoadStringTable (SETUP_MENU_STRTAB));
+-	if (SetupTab) 
++	if (SetupTab)
+ 	{
++#ifdef UQM_3DS
++		// [3DS port] Keys and keyboards, in 3DS buttons.
++		UQM3DS_FixStrings (SetupTab);
++#endif
+ 		init_widgets ();
+ 	}
+ 	else
+--- a/uqm-0.8.0/src/uqm/ship.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/ship.c	2026-11-20 03:05:09.185388700 +0800
+@@ -34,6 +34,9 @@
+ #include "setup.h"
+ #include "sounds.h"
+ #include "libs/mathlib.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ void
+@@ -382,6 +385,10 @@
+ 	HELEMENT hShip;
+ 	RACE_DESC *RDPtr;
+ 
++#ifdef UQM_3DS
++	// [3DS port] A Super Melee flagship is built from its side's design.
++	MeleeFlagship_setLoadingSide (StarShipPtr->playerNr);
++#endif
+ 	RDPtr = load_ship (StarShipPtr->SpeciesID, TRUE);
+ 	if (!RDPtr)
+ 		return FALSE;
+--- a/uqm-0.8.0/src/uqm/ships/sis_ship/sis_ship.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/ships/sis_ship/sis_ship.c	2026-11-20 23:30:40.321504000 +0800
+@@ -25,6 +25,9 @@
+ #include "uqm/globdata.h"
+ #include "uqm/hyper.h"
+ #include "libs/mathlib.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ /* Core characteristics.
+  * All of these are changed at init time by some module, except for
+@@ -923,6 +926,12 @@
+ 	// The caller of this func will copy the struct
+ 	static RACE_DESC new_sis_desc;
+ 	SIS_DATA empty_data;
++#ifdef UQM_3DS
++	// [3DS port] The design to build when it is not the campaign's own
++	// flagship: a Super Melee side's, or one being previewed (meleeflag.h).
++	const FLAGSHIP_DESIGN *meleeDesign = MeleeFlagship_getLoading ();
++	const BOOLEAN preview = MeleeFlagship_previewing ();
++#endif
+ 	memset (&empty_data, 0, sizeof (empty_data));
+ 
+ 	/* copy initial ship settings to new_sis_desc */
+@@ -930,7 +939,11 @@
+ 	
+ 	new_sis_desc.uninit_func = uninit_sis;
+ 
++#ifdef UQM_3DS
++	if (inHQSpace () && !preview)
++#else
+ 	if (inHQSpace ())
++#endif
+ 	{
+ 		for (i = 0; i < NUM_VIEWS; ++i)
+ 		{
+@@ -957,17 +970,46 @@
+ 		new_sis_desc.init_weapon_func = initialize_blasters;
+ 		new_sis_desc.cyborg_control.intelligence_func = sis_intelligence;
+ 
++#ifdef UQM_3DS
++		// [3DS port] Not when only a design's figures are wanted.
++		if (!preview && GET_GAME_STATE (CHMMR_BOMB_STATE) == 3)
++#else
+ 		if (GET_GAME_STATE (CHMMR_BOMB_STATE) == 3)
++#endif
+ 			SET_GAME_STATE (BOMB_CARRIER, 1);
+ 	}
+ 
+ 	SetCustomShipData (&new_sis_desc, &empty_data);
++#ifdef UQM_3DS
++	if (meleeDesign != NULL)
++	{	// [3DS port] Not the campaign's flagship: the Super Melee design
++		// of the side this ship is being loaded for, or a design whose
++		// figures are wanted.
++		InitModuleSlots (&new_sis_desc, meleeDesign->ModuleSlots);
++		InitWeaponSlots (&new_sis_desc, meleeDesign->ModuleSlots);
++		InitDriveSlots (&new_sis_desc, meleeDesign->DriveSlots);
++		InitJetSlots (&new_sis_desc, meleeDesign->JetSlots);
++		// A flagship with no crew pods has only its captain.
++		if (new_sis_desc.ship_info.max_crew == 0)
++			new_sis_desc.ship_info.max_crew = 1;
++		// The figures need no pictures.
++		if (preview)
++			new_sis_desc.ship_info.icons_rsc = NULL_RESOURCE;
++	}
++	else
++#endif
++	{
+ 	InitModuleSlots (&new_sis_desc, GLOBAL_SIS (ModuleSlots));
+ 	InitWeaponSlots (&new_sis_desc, GLOBAL_SIS (ModuleSlots));
+ 	InitDriveSlots (&new_sis_desc, GLOBAL_SIS (DriveSlots));
+ 	InitJetSlots (&new_sis_desc, GLOBAL_SIS (JetSlots));
++	}
+ 	
++#ifdef UQM_3DS
++	if (meleeDesign != NULL)
++#else
+ 	if (LOBYTE (GLOBAL (CurrentActivity)) == SUPER_MELEE)
++#endif
+ 	{
+ 		new_sis_desc.ship_info.crew_level = new_sis_desc.ship_info.max_crew;
+ 	}
+@@ -989,7 +1031,13 @@
+ static void
+ uninit_sis (RACE_DESC *pRaceDesc)
+ {
++#ifdef UQM_3DS
++	// [3DS port] Only the campaign's own flagship reports its surviving
++	// crew back: not a Super Melee one, nor one built for its figures.
++	if (!inHQSpace () && MeleeFlagship_getLoading () == NULL)
++#else
+ 	if (!inHQSpace ())
++#endif
+ 	{
+ 		GLOBAL_SIS (CrewEnlisted) = pRaceDesc->ship_info.crew_level;
+ 		if (pRaceDesc->ship_info.ship_flags & PLAYER_CAPTAIN)
+--- a/uqm-0.8.0/src/uqm/shipstat.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/shipstat.c	2026-11-20 03:05:09.188387100 +0800
+@@ -22,6 +22,9 @@
+ #include "status.h"
+ #include "setup.h"
+ #include "libs/gfxlib.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ void
+@@ -238,10 +241,20 @@
+ 
+ 		DrawCrewFuelString (y, 0);
+ 
++#ifdef UQM_3DS
++		if (SIPtr->race_strings == 0)
++		{	// [3DS port] The flagship in the Super Melee menu.
++			DrawShipNameString ((UNICODE *) MeleeFlagship_getOwn ()->name,
++					(COUNT)~0, y);
++		}
++		else
++#endif
++		{
+ 		locString = SetAbsStringTableIndex (SIPtr->race_strings, 1);
+ 		DrawShipNameString (
+ 				(UNICODE *)GetStringAddress (locString),
+ 				GetStringLength (locString), y);
++		}
+ 
+ 		{
+ 			UNICODE buf[30];
+@@ -274,6 +287,15 @@
+ 			SetContextFont (OldFont);
+ 		}
+ 	}
++#ifdef UQM_3DS
++	else if (LOBYTE (GLOBAL (CurrentActivity)) == SUPER_MELEE)
++	{	// [3DS port] A flagship in a Super Melee battle, on either side.
++		DrawCrewFuelString (y, 0);
++		DrawShipNameString (
++				(UNICODE *) meleeFlagship[StarShipPtr->playerNr & 1].name,
++				(COUNT)~0, y);
++	}
++#endif
+ 	else if (StarShipPtr->playerNr == RPG_PLAYER_NUM)
+ 	{	// This is SIS
+ 		DrawCrewFuelString (y, 0);
+--- a/uqm-0.8.0/src/uqm/sis.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/sis.c	2026-11-20 23:40:51.730907000 +0800
+@@ -36,6 +36,9 @@
+ #include "libs/tasklib.h"
+ #include "libs/alarm.h"
+ #include "libs/log.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ #include <stdio.h>
+ 
+@@ -552,6 +555,9 @@
+ 	BYTE energy_regeneration, energy_wait, turn_wait;
+ 	COUNT max_thrust;
+ 	DWORD fuel;
++#ifdef UQM_3DS
++	COUNT crew = 0;
++#endif
+ 
+ 	/* collect stats */
+ #define ENERGY_REGENERATION 1
+@@ -567,6 +573,11 @@
+ 	for (i = 0; i < NUM_MODULE_SLOTS; i++)
+ 	{
+ 		switch (GLOBAL_SIS (ModuleSlots[i])) {
++#ifdef UQM_3DS
++			case CREW_POD:
++				crew += CREW_POD_CAPACITY;
++				break;
++#endif
+ 			case FUEL_TANK:
+ 				fuel += FUEL_TANK_CAPACITY;
+ 				break;
+@@ -668,6 +679,16 @@
+ 	font_DrawText (&t);
+ 	t.baseline.y += leading;
+ 	t.pStr = GAME_STRING (FLAGSHIP_STRING_BASE + 7); // "maximum fuel:"
++#ifdef UQM_3DS
++	// [3DS port] In the Super Melee flagship editor, the crew the ship
++	// fights with (every pod full; with none, the captain alone) instead.
++	if (meleeFlagshipEditing)
++	{
++		snprintf (buf, sizeof buf, "%s:",
++				GAME_STRING (STATUS_STRING_BASE + 4)); // "CREW"
++		t.pStr = buf;
++	}
++#endif
+ 	font_DrawText (&t);
+ 
+ 	t.baseline.x = r.extent.width - 2;
+@@ -690,6 +711,10 @@
+ 	font_DrawText (&t);
+ 	t.baseline.y += leading;
+ 	snprintf (buf, sizeof buf, "%4u", (fuel / FUEL_TANK_SCALE));
++#ifdef UQM_3DS
++	if (meleeFlagshipEditing)
++		snprintf (buf, sizeof buf, "%4u", crew ? crew : 1);
++#endif
+ 	font_DrawText (&t);
+ 
+ 	SetContextFontEffect (OldFontEffect);
+@@ -1095,6 +1120,11 @@
+ 
+ 		assert (curMsgMode == SMM_RES_UNITS);
+ 	}
++#ifdef UQM_3DS
++	else if (meleeFlagshipEditing)
++	{	// [3DS port] The flagship editor keeps the money out of sight.
++	}
++#endif
+ 	else
+ 	{
+ 		RECT r;
+@@ -1108,6 +1138,10 @@
+ 		DrawFilledRectangle (&r);
+ 	}
+ 		
++#ifdef UQM_3DS
++	if (meleeFlagshipEditing)
++		return;
++#endif
+ 	DrawStatusMessage (NULL);
+ }
+ 
+@@ -1122,6 +1156,51 @@
+ 	OldContext = SetContext (StatusContext);
+ 
+ 	BatchGraphics ();
++#ifdef UQM_3DS
++	if (meleeFlagshipEditing)
++	{	// [3DS port] The Super Melee flagship editor: the flagship with
++		// its parts on it and its name, and nothing about fuel, crew,
++		// landers, cargo, escorts or captain.
++		if (crew_delta == UNDEFINED_DELTA)
++		{
++			STAMP s;
++			RECT r;
++			s.origin.x = 0;
++			s.origin.y = 0;
++			s.frame = FlagStatFrame;
++			DrawStamp (&s);
++
++			// The picture has the captain's box, the money box and the
++			// FUEL and CREW labels painted in: paint them out.
++			SetContextForeGroundColor (
++					BUILD_COLOR (MAKE_RGB15 (0x0A, 0x0A, 0x0A), 0x08));
++			r.corner.x = 2;
++			r.extent.width = STATUS_WIDTH - 3;
++			r.corner.y = 1;
++			r.extent.height = 18;
++			DrawFilledRectangle (&r);
++			r.corner.y = 129;
++			r.extent.height = 9;
++			DrawFilledRectangle (&r);
++			SetContextForeGroundColor (BLACK_COLOR);
++			r.corner.x = 19;
++			r.extent.width = 26;
++			r.extent.height = 5;
++			r.corner.y = 32;
++			DrawFilledRectangle (&r);
++			r.corner.y = 111;
++			DrawFilledRectangle (&r);
++
++			DrawThrusters ();
++			DrawTurningJets ();
++			DrawModules ();
++
++			DrawFlagshipName (TRUE);
++		}
++	}
++	else
++#endif
++	{
+ 	if (crew_delta == UNDEFINED_DELTA)
+ 	{
+ 		STAMP s;
+@@ -1152,6 +1231,7 @@
+ 		DrawLanders ();
+ 		DrawStorageBays (FALSE);
+ 	}
++	}
+ 
+ 	DeltaSISGauges_resunitDelta (resunit_delta);
+ 
+--- a/uqm-0.8.0/src/uqm/starcon.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/starcon.c	2026-11-20 23:56:01.496378900 +0800
+@@ -48,6 +48,9 @@
+ 
+ #include "uqmversion.h"
+ #include "options.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#endif
+ 
+ volatile int MainExited = FALSE;
+ #ifdef DEBUG_SLEEP
+@@ -80,6 +83,11 @@
+ static void
+ on_battle_frame (void)
+ {
++#ifdef UQM_3DS
++	// [3DS port] Flying in HyperSpace or QuasiSpace (only that uses this
++	// callback): the bottom screen's map takes L and R for its zoom.
++	UQM3DS_BottomFlying ();
++#endif
+ 	GameClockTick ();
+ 	checkArilouGate ();
+ 
+@@ -217,6 +225,10 @@
+ 		InitGameStructures ();
+ 		InitGameClock ();
+ 		AddInitialGameEvents();
++#ifdef UQM_3DS
++		// [3DS port] The flagship's state is valid from here on.
++		UQM3DS_BottomSetCampaign (TRUE);
++#endif
+ 
+ 		do
+ 		{
+@@ -303,6 +315,9 @@
+ 			}
+ 		} while (!(GLOBAL (CurrentActivity) & CHECK_ABORT));
+ 
++#ifdef UQM_3DS
++		UQM3DS_BottomSetCampaign (FALSE);
++#endif
+ 		StopSound ();
+ 		UninitGameClock ();
+ 		UninitGameStructures ();
+--- a/uqm-0.8.0/src/uqm/supermelee/buildpick.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/buildpick.c	2026-11-20 03:05:09.589035600 +0800
+@@ -210,6 +210,11 @@
+ 
+ 	if (pMS->currentShip == MELEE_NONE)
+ 		pMS->currentShip = 0;
++#ifdef UQM_3DS
++	// [3DS port] The flagship is not in the grid.
++	if (pMS->currentShip >= NUM_MELEE_SHIPS)
++		pMS->currentShip = 0;
++#endif
+ 
+ 	DrawPickFrame (pMS);
+ 
+--- a/uqm-0.8.0/src/uqm/supermelee/melee.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/melee.c	2026-11-22 00:20:55.667480500 +0800
+@@ -59,6 +59,10 @@
+ #include "libs/reslib.h"
+ #include "libs/log.h"
+ #include "libs/uio.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#	include "bottom.h"
++#endif
+ 
+ 
+ #include <assert.h>
+@@ -867,6 +871,12 @@
+ 	RECT r, OldRect;
+ 	CONTEXT OldContext;
+ 
++#ifdef UQM_3DS
++	// [3DS port] The bottom screen shows this ship's card.
++	UQM3DS_BottomMeleeShip (NewStarShip == MELEE_NONE ?
++			UQM3DS_MELEE_NO_SHIP : (int) NewStarShip, pMS->side);
++#endif
++
+ 	OldContext = SetContext (StatusContext);
+ 	GetContextClipRect (&OldRect);
+ 	r = OldRect;
+@@ -1099,6 +1109,11 @@
+ 		// Done editing the teams.
+ 		Deselect (EDIT_MELEE);
+ 		pMS->currentShip = MELEE_NONE;
++#ifdef UQM_3DS
++		// [3DS port] The status panel goes back to the menu's picture,
++		// so the bottom screen has no ship to show either.
++		UQM3DS_BottomMeleeShip (UQM3DS_MELEE_NO_SHIP, pMS->side);
++#endif
+ 		pMS->MeleeOption = START_MELEE;
+ 		pMS->InputFunc = DoMelee;
+ 		pMS->LastInputTime = GetTimeCounter ();
+@@ -1110,6 +1125,23 @@
+ 		Deselect (EDIT_MELEE);
+ 		BuildPickShipPopup (pMS);
+ 	}
++#ifdef UQM_3DS
++	else if (pMS->row < NUM_MELEE_ROWS
++			&& PulsedInputState.menu[KEY_MENU_BACKSPACE]
++			&& Melee3DS_flagshipAllowed ())
++	{
++		// [3DS port] Y puts the flagship in the selected slot. It is not
++		// in the ship picker, whose 5x5 grid is full.
++		Deselect (EDIT_MELEE);
++		Melee_LocalChange_ship (pMS, pMS->side,
++				GetShipIndex (pMS->row, pMS->col), MELEE_FLAGSHIP);
++		AdvanceCursor (pMS);
++		UpdateCurrentShip (pMS);
++	}
++#endif
++#ifndef UQM_3DS
++	// [3DS port] X is both "special" and "delete"; this stub would
++	// swallow the press before the delete case below sees it.
+ 	else if (pMS->row < NUM_MELEE_ROWS
+ 			&& PulsedInputState.menu[KEY_MENU_SPECIAL])
+ 	{
+@@ -1120,6 +1152,7 @@
+ 			// Do something with pMS->currentShip here
+ 		}
+ 	}
++#endif
+ 	else if (pMS->row < NUM_MELEE_ROWS &&
+ 			PulsedInputState.menu[KEY_MENU_DELETE])
+ 	{
+@@ -1864,7 +1897,19 @@
+ #ifdef NETPLAY
+ 	netInput ();
+ #endif
+-	
++
++#ifdef UQM_3DS
++	// [3DS port] B goes back, as everywhere else on the 3DS: here, out of
++	// Super Melee, as Quit does. Upstream it starts editing the teams;
++	// LEFT still does that (and B in the teams comes back here).
++	if (PulsedInputState.menu[KEY_MENU_CANCEL])
++	{
++		Deselect (pMS->MeleeOption);
++		pMS->MeleeOption = QUIT_BOT;
++		MeleeOptionSelect (pMS);
++		return FALSE;
++	}
++#endif
+ 	if (PulsedInputState.menu[KEY_MENU_CANCEL] ||
+ 			PulsedInputState.menu[KEY_MENU_LEFT])
+ 	{
+@@ -2081,8 +2126,17 @@
+ 
+ 		MenuState.side = 0;
+ 		SetMenuSounds (MENU_SOUND_ARROWS, MENU_SOUND_SELECT);
++#ifdef UQM_3DS
++		// [3DS port] From here on the bottom screen shows ship cards.
++		UQM3DS_BottomMeleeShip (UQM3DS_MELEE_NO_SHIP, 0);
++#endif
+ 		DoInput (&MenuState, TRUE);
+ 
++#ifdef UQM_3DS
++		// [3DS port] No more ship cards on the bottom screen.
++		UQM3DS_BottomMeleeShip (UQM3DS_MELEE_LEFT, 0);
++#endif
++
+ 		StopMusic ();
+ 		WaitForSoundEnd (TFBSOUND_WAIT_ALL);
+ 
+@@ -2096,6 +2150,11 @@
+ 		RandomContext_Delete (MenuState.randomContext);
+ 		
+ 		MeleeSetup_delete (MenuState.meleeSetup);
++#ifdef UQM_3DS
++		// [3DS port] MenuState is gone: nothing may reach it any more
++		// (Melee3DS_refreshFleetValues()).
++		pMeleeState = NULL;
++#endif
+ 
+ 		FlushInput ();
+ 	}
+@@ -2638,3 +2697,60 @@
+ 
+ #endif  /* NETPLAY */
+ 
++
++#ifdef UQM_3DS
++// [3DS port] Whether fleets may contain the flagship right now: always,
++// except while connected for a network game by the original rules.
++BOOLEAN
++Melee3DS_flagshipAllowed (void)
++{
++#ifdef NETPLAY
++	COUNT player;
++
++	if (netplayOptions.flagshipRules)
++		return TRUE;
++	for (player = 0; player < NUM_PLAYERS; player++)
++	{
++		if (netConnections[player] != NULL)
++			return FALSE;
++	}
++#endif
++	return TRUE;
++}
++
++// Empties every fleet slot that holds the flagship. For use before the
++// fleets are first sent to the other side: nothing is sent or recorded as
++// sent for these changes.
++void
++Melee3DS_removeFlagships (MELEE_STATE *pMS)
++{
++	COUNT side;
++	FleetShipIndex slotI;
++
++	for (side = 0; side < NUM_SIDES; side++)
++	{
++		for (slotI = 0; slotI < MELEE_FLEET_SIZE; slotI++)
++		{
++			if (MeleeSetup_getShip (pMS->meleeSetup, side, slotI)
++					== MELEE_FLAGSHIP)
++				Melee_Change_ship (pMS, side, slotI, MELEE_NONE);
++		}
++	}
++}
++
++// [3DS port] See meleeflag.h.
++void
++Melee3DS_refreshFleetValues (void)
++{
++	COUNT side;
++
++	if (pMeleeState == NULL || pMeleeState->meleeSetup == NULL)
++		return;
++	for (side = 0; side < NUM_SIDES; side++)
++	{
++		MeleeSetup_recountFleetValue (pMeleeState->meleeSetup, side);
++		if (pMeleeState->Initialized)
++			Melee_UpdateView_fleetValue (pMeleeState, side);
++	}
++}
++#endif
+--- a/uqm-0.8.0/src/uqm/supermelee/meleesetup.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/meleesetup.c	2026-11-22 00:20:38.228663000 +0800
+@@ -19,6 +19,9 @@
+ #include "meleesetup.h"
+ 
+ #include "../master.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ #include "libs/log.h"
+ 
+ 
+@@ -92,6 +95,11 @@
+ 		if (team->ships[slotI] == MELEE_NONE)
+ 			continue;
+ 
++#ifdef UQM_3DS
++		// [3DS port]
++		if (team->ships[slotI] == MELEE_FLAGSHIP)
++			continue;
++#endif
+ 		if (team->ships[slotI] >= NUM_MELEE_SHIPS)
+ 		{
+ 			log_add (log_Warning, "Invalid ship type in loaded team (index "
+@@ -255,6 +263,35 @@
+ }
+ #endif  /* NETPLAY */
+ 
++#ifdef UQM_3DS
++// [3DS port] What a ship in a side's fleet is worth: the flagship by that
++// side's design (meleeflag.h), any other ship as always.
++static COUNT
++sideShipCost (MeleeShip ship, size_t teamNr)
++{
++	if (ship == MELEE_FLAGSHIP)
++		return MeleeFlagship_sideValue ((COUNT) teamNr);
++	return GetShipCostFromIndex (ship);
++}
++
++// [3DS port] Counts a fleet's value again (a side's flagship design
++// changed).
++void
++MeleeSetup_recountFleetValue (MeleeSetup *setup, size_t teamNr)
++{
++	FleetShipIndex slotI;
++	COUNT total = 0;
++
++	for (slotI = 0; slotI < MELEE_FLEET_SIZE; slotI++)
++	{
++		MeleeShip ship = MeleeTeam_getShip (&setup->teams[teamNr], slotI);
++		if (ship != MELEE_NONE)
++			total += sideShipCost (ship, teamNr);
++	}
++	setup->fleetValue[teamNr] = total;
++}
++#endif
++
+ // Returns true iff the state has actually changed.
+ bool
+ MeleeSetup_setShip (MeleeSetup *setup, size_t teamNr, FleetShipIndex slotNr,
+@@ -266,6 +303,15 @@
+ 	if (ship == oldShip)
+ 		return false;
+ 
++#ifdef UQM_3DS
++	if (oldShip != MELEE_NONE)
++		setup->fleetValue[teamNr] -= sideShipCost (oldShip, teamNr);
++
++	MeleeTeam_setShip (team, slotNr, ship);
++
++	if (ship != MELEE_NONE)
++		setup->fleetValue[teamNr] += sideShipCost (ship, teamNr);
++#else
+ 	if (oldShip != MELEE_NONE)
+ 		setup->fleetValue[teamNr] -= GetShipCostFromIndex (oldShip);
+ 
+@@ -273,6 +319,7 @@
+ 
+ 	if (ship != MELEE_NONE)
+ 		setup->fleetValue[teamNr] += GetShipCostFromIndex (ship);
++#endif
+ 		
+ 	return true;
+ }
+@@ -325,8 +372,13 @@
+ {
+ 	MeleeTeam *team = &setup->teams[teamNr];
+ 	int ret = MeleeTeam_deserialize (team, stream);
++#ifdef UQM_3DS
++	if (ret == 0)
++		MeleeSetup_recountFleetValue (setup, teamNr);
++#else
+ 	if (ret == 0)
+ 		setup->fleetValue[teamNr] = MeleeTeam_getValue (team);
++#endif
+ 	return ret;
+ }
+ 
+--- a/uqm-0.8.0/src/uqm/supermelee/meleesetup.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/meleesetup.h	2026-11-22 00:20:38.228663000 +0800
+@@ -120,6 +120,10 @@
+ const char *MeleeSetup_getTeamName (const MeleeSetup *setup,
+ 		size_t teamNr);
+ COUNT MeleeSetup_getFleetValue (const MeleeSetup *setup, size_t teamNr);
++#ifdef UQM_3DS
++// [3DS port] Counts a fleet's value again, with its side's flagship value.
++void MeleeSetup_recountFleetValue (MeleeSetup *setup, size_t teamNr);
++#endif
+ int MeleeSetup_deserializeTeam (MeleeSetup *setup, size_t teamNr,
+ 		uio_Stream *stream);
+ int MeleeSetup_serializeTeam (const MeleeSetup *setup, size_t teamNr,
+--- a/uqm-0.8.0/src/uqm/supermelee/meleeship.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/meleeship.h	2026-11-20 03:05:09.162739100 +0800
+@@ -33,6 +33,12 @@
+ 	MELEE_VUX,
+ 	MELEE_YEHAT,
+ 	MELEE_ZOQFOTPIK,
++#ifdef UQM_3DS
++	// [3DS port] The flagship. Not counted in NUM_MELEE_SHIPS: it is not
++	// in the 5x5 grid ships are picked from, and stock UQM does not know
++	// it.
++	MELEE_FLAGSHIP,
++#endif
+ 	
+ 	MELEE_UNSET = ((BYTE) ~0) - 1,
+ 			// Used with the Update protocol, to register in the sentTeam
+@@ -44,6 +50,10 @@
+ static inline bool
+ MeleeShip_valid (MeleeShip ship)
+ {
++#ifdef UQM_3DS
++	if (ship == MELEE_FLAGSHIP)
++		return true;
++#endif
+ 	return (ship < NUM_MELEE_SHIPS) || (ship == MELEE_NONE);
+ }
+ 
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/nc_connect.ci	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/nc_connect.ci	2026-11-20 03:32:54.248041000 +0800
+@@ -75,12 +75,120 @@
+ ////////////////////////////////////////////////////////////////////////////
+ 
+ 
++#ifdef UQM_3DS
++// [3DS port] A connection over local wireless. There is nothing to
++// listen on or connect to: the dialog has already set the link up
++// (platform/3ds/lobby.c), and all that remains is to wait until the
++// stream over it has heard from the other console, then to hand UQM a
++// descriptor for it as if a TCP connection had just been made.
++typedef struct {
++	NETCONNECTION_STATE_DATA_COMMON
++
++	NetConnection *conn;
++	Alarm *alarm;
++} LocalConnectStateData;
++
++#define LOCAL_CONNECT_POLL_MS 50
++
++static void NetConnection_localConnectPoll(LocalConnectStateData *data);
++
++// The connection is closed while still waiting.
++static void
++LocalConnectStateData_abort(LocalConnectStateData *data) {
++	if (data->alarm != NULL)
++		Alarm_remove(data->alarm);
++	UQM3DS_Local_Shutdown();
++	free(data);
++}
++
++static void
++NetConnection_localConnectFailed(NetConnection *conn, int err) {
++	NetConnectionError error;
++
++	conn->stateFlags.connected = false;
++	conn->stateFlags.disconnected = true;
++	NetConnection_setState(conn, NetState_unconnected);
++	if (conn->errorCallback != NULL) {
++		memset(&error, 0, sizeof error);
++		error.state = NetState_connecting;
++		error.err = err;
++		(*conn->errorCallback)(conn, &error);
++	}
++	NetConnection_close(conn);
++}
++
++static void
++NetConnection_localConnectPoll(LocalConnectStateData *data) {
++	NetConnection *conn = data->conn;
++	const int state = UQM3DS_Stream_Poll();
++
++	data->alarm = NULL;
++
++	if (!(state & UQM3DS_STREAM_OPEN) || (state & UQM3DS_STREAM_CLOSED)) {
++		// The link went away under us, or the game we tried to join
++		// never answered.
++		free(data);
++		NetConnection_setStateData(conn, NULL);
++		UQM3DS_Local_Shutdown();
++		NetConnection_localConnectFailed(conn, ENOTCONN);
++		return;
++	}
++
++	if (!(state & UQM3DS_STREAM_CONNECTED)) {
++		data->alarm = Alarm_addRelativeMs(LOCAL_CONNECT_POLL_MS,
++				(AlarmCallback) NetConnection_localConnectPoll, data);
++		return;
++	}
++
++	free(data);
++	NetConnection_setStateData(conn, NULL);
++
++	assert(conn->nd == NULL);
++	conn->nd = NetDescriptor_new(Socket_open3DSStream(), (void *) conn);
++	if (conn->nd == NULL) {
++		UQM3DS_Local_Shutdown();
++		NetConnection_localConnectFailed(conn, ENOMEM);
++		return;
++	}
++
++	// The two sides must differ in this; the host is the "server".
++	conn->stateFlags.discriminant = conn->options->isServer;
++	conn->stateFlags.connected = true;
++	NetConnection_setState(conn, NetState_init);
++	NetDescriptor_setReadCallback(conn->nd, dataReadyCallback);
++	NetDescriptor_setCloseCallback(conn->nd, closeCallback);
++	(*conn->connectCallback)(conn);
++}
++
++static int
++NetConnection_localGo(NetConnection *conn) {
++	LocalConnectStateData *data = malloc(sizeof *data);
++
++	if (data == NULL)
++		return -1;
++	data->releaseFunction =
++			(NetConnectionStateData_ReleaseFunction)
++			LocalConnectStateData_abort;
++	data->conn = conn;
++	NetConnection_setState(conn, NetState_connecting);
++	NetConnection_setStateData(conn, (void *) data);
++	data->alarm = Alarm_addRelativeMs(LOCAL_CONNECT_POLL_MS,
++			(AlarmCallback) NetConnection_localConnectPoll, data);
++	return 0;
++}
++#endif  /* UQM_3DS */
++
+ static int
+ NetConnection_go(NetConnection *conn) {
+ 	ConnectStateData *connectStateData;
+ 
+ 	if (NetConnection_isConnected(conn))
+ 		return 0;
++
++#ifdef UQM_3DS
++	if (netplayOptions.localWireless)
++		return NetConnection_localGo(conn);
++#endif
+ 	
+ 	if (conn->options->isServer) {
+ 		ListenState *listenState;
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/netconnection.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netconnection.c	2026-11-20 03:26:49.313396300 +0800
+@@ -42,6 +42,16 @@
+ static void NetConnection_doClose(NetConnection *conn);
+ 
+ 
++#ifdef UQM_3DS
++// [3DS port] For the local wireless path in nc_connect.ci.
++#	include "netoptions.h"
++#	include "netlocal.h"
++#	include "libs/callback/alarm.h"
++#	include "libs/network/socket/socket.h"
++#	include <errno.h>
++#	include <string.h>
++#endif
++
+ #include "nc_connect.ci"
+ 
+ #if defined(NETPLAY_DEBUG) && defined(NETPLAY_DEBUG_FILE)
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/netmelee.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netmelee.c	2026-11-20 03:19:42.393384800 +0800
+@@ -43,6 +43,9 @@
+ 
+ #include <errno.h>
+ #include <stdlib.h>
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ ////////////////////////////////////////////////////////////////////////////
+@@ -60,6 +63,10 @@
+ void
+ removeNetConnection(int playerNr) {
+ 	netConnections[playerNr] = NULL;
++#ifdef UQM_3DS
++	// [3DS port] Back to the local player's flagship on both sides.
++	MeleeFlagship_resetToOwn ();
++#endif
+ 	numNetConnections--;
+ }
+ 
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/netmisc.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netmisc.c	2026-11-20 03:19:42.312950200 +0800
+@@ -28,6 +28,11 @@
+ 		// For feedback functions.
+ 
+ #include <stdlib.h>
++#ifdef UQM_3DS
++#	include "netoptions.h"
++#	include "packetsenders.h"
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ static BattleStateData *BattleStateData_alloc(void);
+@@ -113,15 +118,32 @@
+ 	struct melee_state *meleeState;
+ 	int player;
+ 
++#ifdef UQM_3DS
++	// [3DS port] By the original rules there is no flagship: take it out
++	// of the fleets before they are exchanged. (Not yet in the setup
++	// state, so nothing is sent for these changes.)
++	if (!netplayOptions.flagshipRules) {
++		struct melee_state *ms = ((BattleStateData *)
++				NetConnection_getStateData(conn))->meleeState;
++		Melee3DS_removeFlagships(ms);
++	}
++#endif
++
+ 	NetConnection_setState(conn, NetState_inSetup);
+-		
++
+ 	battleStateData = (BattleStateData *) NetConnection_getStateData(conn);
+ 	meleeState = battleStateData->meleeState;
+-	
++
+ 	player = NetConnection_getPlayerNr(conn);
+ 
+ 	connectedFeedback(conn);
+ 
++#ifdef UQM_3DS
++	// [3DS port] Each side's flagship is its own player's design.
++	if (netplayOptions.flagshipRules)
++		sendFlagship(conn);
++#endif
++
+ 	// Send our team to the remote side.
+ 	// XXX This only works with 2 players atm.
+ 	assert (NUM_PLAYERS == 2);
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/netoptions.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netoptions.h	2026-11-20 03:26:28.784692300 +0800
+@@ -45,6 +45,17 @@
+ 			// May be given as a service name.
+ 	NetplayPeerOptions peer[NETPLAY_NUM_PLAYERS];
+ 	size_t inputDelay;
++#ifdef UQM_3DS
++	// [3DS port] false: the original game, which stock UQM can join.
++	// true: fleets may contain the flagship; both sides must be this
++	// port. The two announce different protocol versions, so they refuse
++	// each other.
++	bool flagshipRules;
++	// [3DS port] The game goes over local wireless (platform/3ds/
++	// netlocal.c) instead of TCP; the link is already up when the
++	// connection is opened.
++	bool localWireless;
++#endif
+ } NetplayOptions;
+ extern NetplayOptions netplayOptions;
+ 
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/netplay.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netplay.h	2026-11-20 03:17:58.738075300 +0800
+@@ -26,6 +26,12 @@
+ 
+ #define NETPLAY_PROTOCOL_VERSION_MAJOR 0
+ #define NETPLAY_PROTOCOL_VERSION_MINOR 4
++#ifdef UQM_3DS
++// [3DS port] The minor version announced when playing by the flagship
++// rules (see netoptions.h): not a version stock UQM will ever accept.
++#	define NETPLAY_PROTOCOL_VERSION_MINOR_FLAGSHIP \
++		(NETPLAY_PROTOCOL_VERSION_MINOR | 0x80)
++#endif
+ 
+ #define NETPLAY_MIN_UQM_VERSION_MAJOR 0
+ #define NETPLAY_MIN_UQM_VERSION_MINOR 6
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packet.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packet.c	2026-11-20 03:19:42.305438900 +0800
+@@ -27,6 +27,9 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef UQM_3DS
++#	include "netoptions.h"
++#endif
+ 
+ 
+ #define DEFINE_PACKETDATA(name) \
+@@ -54,6 +57,9 @@
+ 	DEFINE_PACKETDATA(Checksum),
+ 	DEFINE_PACKETDATA(Abort),
+ 	DEFINE_PACKETDATA(Reset),
++#ifdef UQM_3DS
++	DEFINE_PACKETDATA(Flagship),
++#endif
+ };
+ 
+ static inline void *
+@@ -81,12 +87,34 @@
+ 	free(packet);
+ }
+ 
++#ifdef UQM_3DS
++Packet_Flagship *
++Packet_Flagship_create(const uint8 *moduleSlots, const uint8 *driveSlots,
++		const uint8 *jetSlots, const char *name) {
++	Packet_Flagship *packet =
++			(Packet_Flagship *) Packet_create(PACKET_FLAGSHIP, 0);
++	memcpy(packet->moduleSlots, moduleSlots, sizeof packet->moduleSlots);
++	memcpy(packet->driveSlots, driveSlots, sizeof packet->driveSlots);
++	memcpy(packet->jetSlots, jetSlots, sizeof packet->jetSlots);
++	memset(packet->name, '\0', sizeof packet->name);
++	strncpy((char *) packet->name, name, sizeof packet->name - 1);
++	packet->padding = 0;
++	return packet;
++}
++#endif
++
+ Packet_Init *
+ Packet_Init_create(void) {
+ 	Packet_Init *packet = (Packet_Init *) Packet_create(PACKET_INIT, 0);
+-
+ 	packet->protoVersion.major = NETPLAY_PROTOCOL_VERSION_MAJOR;
++#ifdef UQM_3DS
++	// [3DS port] See netoptions.h.
++	packet->protoVersion.minor = netplayOptions.flagshipRules ?
++			NETPLAY_PROTOCOL_VERSION_MINOR_FLAGSHIP :
++			NETPLAY_PROTOCOL_VERSION_MINOR;
++#else
+ 	packet->protoVersion.minor = NETPLAY_PROTOCOL_VERSION_MINOR;
++#endif
+ 	packet->padding0 = 0;
+ 	packet->uqmVersion.major = UQM_MAJOR_VERSION;
+ 	packet->uqmVersion.minor = UQM_MINOR_VERSION;
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packet.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packet.h	2026-11-20 03:18:53.761826900 +0800
+@@ -44,6 +44,10 @@
+ 	PACKET_CHECKSUM,
+ 	PACKET_ABORT,
+ 	PACKET_RESET,
++#ifdef UQM_3DS
++	PACKET_FLAGSHIP,
++			// [3DS port] Only sent when playing by the flagship rules.
++#endif
+ 
+ 	PACKET_NUM, /* Number of packet types */
+ } PacketType;
+@@ -270,6 +274,23 @@
+ 
+ #ifndef PACKET_H_STANDALONE
+ void Packet_delete(Packet *packet);
++#ifdef UQM_3DS
++// [3DS port] The sender's Super Melee flagship: what is in each of its
++// module, thruster and turning jet slots, and its name. Sent once, on
++// entering the fleet setup screen.
++typedef struct {
++	PacketHeader header;
++	uint8 moduleSlots[16];
++	uint8 driveSlots[11];
++	uint8 jetSlots[8];
++	uint8 name[16];
++	uint8 padding;  /* Set to 0 */
++} Packet_Flagship;
++
++Packet_Flagship *Packet_Flagship_create(const uint8 *moduleSlots,
++		const uint8 *driveSlots, const uint8 *jetSlots, const char *name);
++#endif
++
+ Packet_Init *Packet_Init_create(void);
+ Packet_Ping *Packet_Ping_create(uint32 id);
+ Packet_Ack *Packet_Ack_create(uint32 id);
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packethandlers.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packethandlers.c	2026-11-20 03:19:42.309158000 +0800
+@@ -47,6 +47,10 @@
+ 		// for TFB_SeedRandom
+ 
+ #include <errno.h>
++#ifdef UQM_3DS
++#	include "netoptions.h"
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ static bool
+@@ -93,8 +97,16 @@
+ 			!conn->stateFlags.ready.remoteReady, PACKET_INIT))
+ 		return -1;  // errno is set
+ 	
++#ifdef UQM_3DS
++	// [3DS port] The other side must be playing by the same rules.
++	if (packet->protoVersion.major != NETPLAY_PROTOCOL_VERSION_MAJOR ||
++			packet->protoVersion.minor != (netplayOptions.flagshipRules ?
++			NETPLAY_PROTOCOL_VERSION_MINOR_FLAGSHIP :
++			NETPLAY_PROTOCOL_VERSION_MINOR)) {
++#else
+ 	if (packet->protoVersion.major != NETPLAY_PROTOCOL_VERSION_MAJOR ||
+ 			packet->protoVersion.minor != NETPLAY_PROTOCOL_VERSION_MINOR) {
++#endif
+ 		sendAbort (conn, AbortReason_versionMismatch);
+ 		abortFeedback(conn, AbortReason_versionMismatch);
+ 		log_add(log_Error, "Protocol version %d.%d not supported.",
+@@ -217,7 +229,13 @@
+ 		MeleeShip ship = (MeleeShip) packet->ships[i].ship;
+ 		FleetShipIndex index = (FleetShipIndex) packet->ships[i].index;
+ 		
++#ifdef UQM_3DS
++		// [3DS port] No flagship in a game by the original rules.
++		if (!MeleeShip_valid(ship) || (ship == MELEE_FLAGSHIP
++				&& !netplayOptions.flagshipRules)) {
++#else
+ 		if (!MeleeShip_valid(ship)) {
++#endif
+ 			log_add (log_Warning, "Invalid ship type number %d (max = %d).\n",
+ 					ship, NUM_MELEE_SHIPS - 1);
+ 			errno = EBADMSG;
+@@ -647,3 +665,42 @@
+ }
+ 
+ 
++
++#ifdef UQM_3DS
++// [3DS port] The other player's flagship design.
++int
++PacketHandler_Flagship(NetConnection *conn, const Packet_Flagship *packet) {
++	FLAGSHIP_DESIGN design;
++
++	if (conn->stateFlags.reset.localReset)
++		return 0;
++	if (conn->stateFlags.reset.remoteReset) {
++		errno = EBADMSG;
++		return -1;
++	}
++
++	if (!testNetState(conn->state == NetState_inSetup, PACKET_FLAGSHIP))
++		return -1;  // errno is set
++
++	if (!netplayOptions.flagshipRules) {
++		errno = EBADMSG;
++		return -1;
++	}
++
++	memset(&design, 0, sizeof design);
++	memcpy(design.ModuleSlots, packet->moduleSlots,
++			sizeof design.ModuleSlots);
++	memcpy(design.DriveSlots, packet->driveSlots, sizeof design.DriveSlots);
++	memcpy(design.JetSlots, packet->jetSlots, sizeof design.JetSlots);
++	memcpy(design.name, packet->name, sizeof design.name - 1);
++
++	// conn->player is the side the other player plays on here.
++	if (!MeleeFlagship_set(conn->player, &design)) {
++		log_add(log_Warning, "Invalid flagship design received.");
++		errno = EBADMSG;
++		return -1;
++	}
++
++	return 0;
++}
++#endif
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packethandlers.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packethandlers.h	2026-11-20 03:19:42.305978800 +0800
+@@ -47,6 +47,9 @@
+ DECLARE_PACKETHANDLER(Checksum);
+ DECLARE_PACKETHANDLER(Abort);
+ DECLARE_PACKETHANDLER(Reset);
++#ifdef UQM_3DS
++DECLARE_PACKETHANDLER(Flagship);
++#endif
+ 
+ 
+ #if defined(__cplusplus)
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packetsenders.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packetsenders.c	2026-11-20 03:19:42.311376400 +0800
+@@ -22,6 +22,9 @@
+ #include "packet.h"
+ #include "packetq.h"
+ #include "netsend.h"
++#ifdef UQM_3DS
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ void
+@@ -32,6 +35,17 @@
+ 	queuePacket(conn, (Packet *) packet);
+ }
+ 
++#ifdef UQM_3DS
++// [3DS port] Sends the local player's own flagship design.
++void
++sendFlagship(NetConnection *conn) {
++	const FLAGSHIP_DESIGN *design = MeleeFlagship_getOwn();
++	Packet_Flagship *packet = Packet_Flagship_create(design->ModuleSlots,
++			design->DriveSlots, design->JetSlots, design->name);
++	queuePacket(conn, (Packet *) packet);
++}
++#endif
++
+ void
+ sendPing(NetConnection *conn, uint32 id) {
+ 	Packet_Ping *packet;
+--- a/uqm-0.8.0/src/uqm/supermelee/netplay/packetsenders.h	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packetsenders.h	2026-11-20 03:19:42.309677400 +0800
+@@ -36,6 +36,9 @@
+ #endif
+ 
+ void sendInit(NetConnection *conn);
++#ifdef UQM_3DS
++void sendFlagship(NetConnection *conn);
++#endif
+ void sendPing(NetConnection *conn, uint32 id);
+ void sendAck(NetConnection *conn, uint32 id);
+ void sendReady(NetConnection *conn);
+--- a/uqm-0.8.0/src/uqm/supermelee/pickmele.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/pickmele.c	2026-11-22 00:20:46.125357500 +0800
+@@ -40,6 +40,10 @@
+ #include "libs/async.h"
+ #include "libs/log.h"
+ #include "libs/mathlib.h"
++#ifdef UQM_3DS
++#	include "bottom.h"
++#	include "meleeflag.h"
++#endif
+ 
+ 
+ #define NUM_PICKMELEE_ROWS 2
+@@ -154,6 +158,29 @@
+ 	r.extent.width = (ICON_WIDTH + 2);
+ 	r.extent.height = (ICON_HEIGHT + 2);
+ 	Flash_setRect (gms->player[playerI].flashContext, &r);
++
++#ifdef UQM_3DS
++	{	// [3DS port] The bottom screen shows the card of the ship under
++		// the cursor. The last column holds the "random" and "exit"
++		// buttons; a ship that has been lost is no longer in the queue.
++		int species = NO_ID;
++
++		if (gms->player[playerI].col < NUM_PICKMELEE_COLUMNS)
++		{
++			HSTARSHIP hShip = MeleeShipByQueueIndex (&race_q[playerI],
++					PickMelee_GetShipIndex (gms->player[playerI].row,
++					gms->player[playerI].col));
++			if (hShip)
++			{
++				STARSHIP *StarShipPtr = LockStarShip (&race_q[playerI],
++						hShip);
++				species = StarShipPtr->SpeciesID;
++				UnlockStarShip (&race_q[playerI], hShip);
++			}
++		}
++		UQM3DS_BottomPick (playerI, species, 0);
++	}
++#endif
+ }
+ 
+ // Only returns false when there is no ship for the choice.
+@@ -586,6 +613,13 @@
+ 				hMasterShip = GetStarShipFromIndex (&master_q, StarShip);
+ 				MasterPtr = LockMasterShip (&master_q, hMasterShip);
+ 
++#ifdef UQM_3DS
++				// [3DS port] The flagship has no list of captains; index
++				// 0 marks it, as it does in the campaign.
++				if (MasterPtr->SpeciesID == SIS_SHIP_ID)
++					captains_name_index = 0;
++				else
++#endif
+ 				captains_name_index = NameCaptain (&race_q[side],
+ 						MasterPtr->SpeciesID);
+ 				hBuiltShip = Build (&race_q[side], MasterPtr->SpeciesID);
+@@ -599,6 +633,11 @@
+ 				DrawStamp (&s);
+ 
+ 				ship_cost = MasterPtr->ShipInfo.ship_cost;
++#ifdef UQM_3DS
++				// [3DS port] The flagship by its side's design.
++				if (MasterPtr->SpeciesID == SIS_SHIP_ID)
++					ship_cost = (BYTE) MeleeFlagship_sideValue (side);
++#endif
+ 				UnlockMasterShip (&master_q, hMasterShip);
+ 
+ 				BuiltShipPtr = LockStarShip (&race_q[side], hBuiltShip);
+@@ -798,6 +837,11 @@
+ 	DoInput (&gmstate, FALSE);
+ 	WaitForSoundEnd (0);
+ 
++#ifdef UQM_3DS
++	// [3DS port] Nobody is picking a ship any more.
++	for (playerI = 0; playerI < NUM_PLAYERS; playerI++)
++		UQM3DS_BottomPick (playerI, UQM3DS_PICK_DONE, 0);
++#endif
+ 
+ 	for (playerI = 0; playerI < NUM_PLAYERS; playerI++)
+ 	{
+--- a/uqm-0.8.0/src/uqm.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/uqm.c	2026-11-21 22:23:36.119141100 +0800
+@@ -46,14 +46,21 @@
+ #include "options.h"
+ #include "uqmversion.h"
+ #include "uqm/comm.h"
++// [3DS port] Alarm_init()/Alarm_uninit() are called unconditionally, so
++// alarm.h must be included even without NETPLAY (GCC 14 rejects the
++// implicit declaration).
++#include "libs/callback.h"
++#include "libs/alarm.h"
+ #ifdef NETPLAY
+-#	include "libs/callback.h"
+-#	include "libs/alarm.h"
+ #	include "libs/net.h"
+ #	include "uqm/supermelee/netplay/netoptions.h"
+ #	include "uqm/supermelee/netplay/netplay.h"
+ #endif
+ #include "uqm/setup.h"
++#ifdef UQM_3DS
++#	include "uqm3ds.h"
++#	include "bottom.h"
++#endif
+ #include "uqm/starcon.h"
+ 
+ 
+@@ -241,7 +248,12 @@
+ 		/* .graphicsBackend = */     NULL,
+ 
+ 		INIT_CONFIG_OPTION(  opengl,            false ),
++#ifdef UQM_3DS
++		// [3DS port] Native 320x240: drawn 1:1 centered on the top screen.
++		INIT_CONFIG_OPTION2( resolution,        320, 240 ),
++#else
+ 		INIT_CONFIG_OPTION2( resolution,        640, 480 ),
++#endif
+ 		INIT_CONFIG_OPTION(  fullscreen,        false ),
+ 		INIT_CONFIG_OPTION(  scanlines,         false ),
+ 		INIT_CONFIG_OPTION(  scaler,            0 ),
+@@ -251,7 +263,14 @@
+ 		INIT_CONFIG_OPTION(  soundDriver,       audio_DRIVER_MIXSDL ),
+ 		INIT_CONFIG_OPTION(  soundQuality,      audio_QUALITY_MEDIUM ),
+ 		INIT_CONFIG_OPTION(  use3doMusic,       true ),
++#ifdef UQM_3DS
++		// [3DS port] The remixed music is used if its packs are on the
++		// SD card: nobody copies 240 MB there to leave it switched off.
++		// Without them this only logs that the add-on was not found.
++		INIT_CONFIG_OPTION(  useRemixMusic,     true ),
++#else
+ 		INIT_CONFIG_OPTION(  useRemixMusic,     false ),
++#endif
+ 		INIT_CONFIG_OPTION(  useSpeech,         true ),
+ 		INIT_CONFIG_OPTION(  whichCoarseScan,   OPT_PC ),
+ 		INIT_CONFIG_OPTION(  whichMenu,         OPT_PC ),
+@@ -259,7 +278,12 @@
+ 		INIT_CONFIG_OPTION(  whichIntro,        OPT_PC ),
+ 		INIT_CONFIG_OPTION(  whichShield,       OPT_PC ),
+ 		INIT_CONFIG_OPTION(  smoothScroll,      OPT_PC ),
++#ifdef UQM_3DS
++		// [3DS port] 3DO-style step zoom; trilinear is too slow on Old 3DS.
++		INIT_CONFIG_OPTION(  meleeScale,        TFB_SCALE_STEP ),
++#else
+ 		INIT_CONFIG_OPTION(  meleeScale,        TFB_SCALE_TRILINEAR ),
++#endif
+ 		INIT_CONFIG_OPTION(  subtitles,         true ),
+ 		INIT_CONFIG_OPTION(  stereoSFX,         false ),
+ 		INIT_CONFIG_OPTION(  musicVolumeScale,  1.0f ),
+@@ -276,7 +300,28 @@
+ 	// NOTE: we cannot use the logging facility yet because we may have to
+ 	//   log to a file, and we'll only get the log file name after parsing
+ 	//   the options.
++#ifdef UQM_3DS
++	UQM3DS_PreInit ();
++	// [3DS port] The Old 3DS has one 268 MHz core for the game, the
++	// mixer and the music decoder: default to 22 kHz there. Only a
++	// default; Setup -> Sound quality still overrides it.
++	if (!UQM3DS_IsNew3DS ())
++		options.soundQuality.value = audio_QUALITY_LOW;
++	if (argc < 1)
++	{	// [3DS port] Some loaders (e.g. emulators booting a .3dsx
++		// directly) pass no arguments at all; parseOptions rejects that.
++		static char argv0[] = UQM3DS_ROOT "/uqm.3dsx";
++		static char *defaultArgv[] = { argv0, NULL };
++		argc = 1;
++		argv = defaultArgv;
++	}
++#endif
+ 	optionsResult = parseOptions (argc, argv, &options);
++#ifdef UQM_3DS
++	// [3DS port] There is no console; log to the SD card by default.
++	if (options.logFile == NULL)
++		options.logFile = UQM3DS_LOGFILE;
++#endif
+ 
+ 	log_init (15);
+ 
+@@ -342,6 +387,9 @@
+ 	log_initThreads ();
+ 	initIO ();
+ 	prepareConfigDir (options.configDir);
++#ifdef UQM_3DS
++	UQM3DS_InstallDefaultConfig (getenv ("UQM_CONFIG_DIR"));
++#endif
+ 
+ 	PlayerControls[0] = CONTROL_TEMPLATE_KB_1;
+ 	PlayerControls[1] = CONTROL_TEMPLATE_JOY_1;
+@@ -353,6 +401,26 @@
+ 		getUserConfigOptions (&options);
+ 	}
+ 
++#ifdef UQM_3DS
++	// [3DS port] The screen is 320x240 and there is no OpenGL. Whatever
++	// uqm.cfg or the command line says (e.g. a config file copied over
++	// from a PC), anything else would select the 640x480 scaled
++	// backend, which the 3DS cannot show.
++	options.resolution.width = 320;
++	options.resolution.height = 240;
++	options.opengl.value = false;
++	options.scaler.value = 0;
++	options.scanlines.value = false;
++	options.keepAspectRatio.value = false;
++
++	// [3DS port] In-between frames; there is no Setup entry for it.
++	if (res_IsBoolean ("config.smoothmotion"))
++		optSmoothMotion = res_GetBoolean ("config.smoothmotion");
++	// [3DS port] Modules on the DSP; no Setup entry either.
++	if (res_IsBoolean ("config.dspmusic"))
++		optDspMusic = res_GetBoolean ("config.dspmusic");
++#endif
++
+ 	{	/* remove old control template names */
+ 		int i;
+ 
+@@ -424,6 +492,9 @@
+ 		gfxFlags |= TFB_GFXFLAGS_SHOWFPS;
+ 	TFB_InitGraphics (gfxDriver, gfxFlags, options.graphicsBackend,
+ 			options.resolution.width, options.resolution.height);
++#ifdef UQM3DS_DEBUG_TOOLS
++	UQM3DS_StartDebugTools ();
++#endif
+ 	if (options.gamma.set && setGammaCorrection (options.gamma.value))
+ 		optGamma = options.gamma.value;
+ 	else
+@@ -449,7 +520,21 @@
+ 		if (QuitPosted)
+ 		{	/* Try to stop the main thread, but limited number of times */
+ 			SignalStopMainThread ();
++#ifdef UQM_3DS
++			// [3DS port] Limited by time instead: an idle pass of this
++			// loop takes a fraction of a millisecond here, and returning
++			// from main() while the game thread is still running takes
++			// the mixer away from under it.
++			{
++				static TimeCount quitDeadline;
++				if (quitDeadline == 0)
++					quitDeadline = GetTimeCounter () + 5 * ONE_SECOND;
++				if (GetTimeCounter () >= quitDeadline)
++					i = 2000;
++			}
++#else
+ 			++i;
++#endif
+ 		}
+ 		else if (!GameActive)
+ 		{	// Throttle down the main loop when game is inactive
+@@ -459,7 +544,19 @@
+ 		TFB_ProcessEvents ();
+ 		ProcessUtilityKeys ();
+ 		ProcessThreadLifecycles ();
++#ifdef UQM3DS_DEBUG_TOOLS
++		{	// [3DS port] Frame-rate statistics for the log.
++			unsigned int flushStart = UQM3DS_Micros ();
++			TFB_FlushGraphics ();
++			UQM3DS_FrameStats (UQM3DS_Micros () - flushStart);
++		}
++#else
+ 		TFB_FlushGraphics ();
++#endif
++#ifdef UQM_3DS
++		// [3DS port] Show the bottom screen if the game redrew it.
++		UQM3DS_BottomPresent ();
++#endif
+ 	}
+ 
+ 	/* Currently, we use atexit() callbacks everywhere, so we

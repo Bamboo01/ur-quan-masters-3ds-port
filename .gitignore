@@ -1,0 +1,22 @@
+# build output
+/build/
+*.3dsx
+*.cia
+*.cci
+*.elf
+*.smdh
+# release zips (tools/make-release.py)
+/dist/
+# downloaded upstream archives and game content (not redistributed here)
+/downloads/
+# the reference pictures from the original games used while designing the
+# ship cards (not ours to publish)
+/reference.jpg
+/reference 2.jpg
+# leftovers
+*.tmp
+__pycache__/
+*.pyc
+Thumbs.db
+desktop.ini
+.DS_Store
