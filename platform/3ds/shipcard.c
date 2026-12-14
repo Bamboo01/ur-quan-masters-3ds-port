@@ -30,6 +30,7 @@
  */
 
 #include "shipcard.h"
+#include "notebook.h"
 #include "meleeflag.h"
 
 #include "uqm/build.h"
@@ -1336,8 +1337,8 @@ drawFullCard (const SHIP_FACTS *facts, const RECT *area, FRAME target)
 		snprintf (buf, sizeof buf, "CAPT. %s", facts->captain);
 	else
 		buf[0] = '\0';
-	drawText (ax + area->extent.width - 4, ay + 10, ALIGN_RIGHT,
-			TITLE_SIDE_COLOR, buf);
+	// On the left: the NOTES tab (notebook.h) has the right-hand corner.
+	drawText (ax + 4, ay + 10, ALIGN_LEFT, TITLE_SIDE_COLOR, buf);
 
 	drawWrapped (ax + area->extent.width / 2, ay + 25,
 			area->extent.width - 16, 2, 8, ALIGN_CENTER, TAGLINE_COLOR,
@@ -1398,8 +1399,11 @@ drawHalfCard (const SHIPCARD *card, const SHIP_FACTS *facts,
 		snprintf (buf, sizeof buf, "CAPT. %s", facts->captain);
 	else
 		buf[0] = '\0';
-	drawText (ax + area->extent.width - 4, ay + 8, ALIGN_RIGHT,
-			TITLE_SIDE_COLOR, buf);
+	// Clear of the NOTES tab (notebook.h) in the screen's corner.
+	drawText ((ay <= NOTES_TAB_Y + NOTES_TAB_H
+				&& ax + area->extent.width > NOTES_TAB_X ?
+				NOTES_TAB_X : ax + area->extent.width) - 4,
+			ay + 8, ALIGN_RIGHT, TITLE_SIDE_COLOR, buf);
 
 	box.corner.x = ax + HALF_PRINT_X;
 	box.corner.y = ay + HALF_PRINT_Y;
@@ -1574,8 +1578,10 @@ ShipCard_drawBoss (const RECT *area, COUNT left, const BYTE *frames,
 	SetContextFont (StarConFont);
 	drawText (ax + w / 2, ay + 11, ALIGN_CENTER, BOSS_TITLE_TEXT, "SA-MATRA");
 	SetContextFont (TinyFont);
-	drawText (ax + 4, ay + 10, ALIGN_LEFT, BOSS_SIDE_TEXT, "THE LAST BATTLE");
-	drawText (ax + w - 4, ay + 10, ALIGN_RIGHT, BOSS_SIDE_TEXT,
+	// Both on the left: the NOTES tab (notebook.h) has the right-hand
+	// corner.
+	drawText (ax + 4, ay + 6, ALIGN_LEFT, BOSS_SIDE_TEXT, "THE LAST BATTLE");
+	drawText (ax + 4, ay + 13, ALIGN_LEFT, BOSS_SIDE_TEXT,
 			"UR-QUAN BATTLE PLATFORM");
 
 	// The Sa-Matra, its medium battle picture doubled: the large one is

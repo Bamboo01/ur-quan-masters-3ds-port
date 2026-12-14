@@ -33,6 +33,10 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef UQM_3DS
+#	include <arpa/inet.h>
+#	include <netinet/in.h>
+#endif
 #ifdef USE_WINSOCK
 #	include <winsock2.h>
 #	include <ws2tcpip.h>
@@ -159,6 +163,10 @@ connectCallback(NetDescriptor *nd) {
 		explode();
 	}
 	if (err != 0) {
+#ifdef UQM_3DS
+		log_add(log_Info, "[3ds] network: connecting failed: %s (%d)",
+				strerror(err), err);
+#endif
 #ifdef DEBUG
 		log_add(log_Debug, "connect() failed: %s.", strerror(err));
 #endif
@@ -169,6 +177,9 @@ connectCallback(NetDescriptor *nd) {
 		return;
 	}
 
+#ifdef UQM_3DS
+	log_add(log_Info, "[3ds] network: connected");
+#endif
 #ifdef DEBUG
 	log_add(log_Debug, "Connection established.");
 #endif
@@ -196,6 +207,10 @@ connectCallback(NetDescriptor *nd) {
 static void
 connectTimeoutCallback(ConnectState *connectState) {
 	connectState->alarm = NULL;
+#ifdef UQM_3DS
+	log_add(log_Info, "[3ds] network: no answer within %u ms; giving up "
+			"on this address", (unsigned) connectState->flags.timeout);
+#endif
 
 	NetDescriptor_close(connectState->nd);
 	connectState->nd = NULL;
@@ -223,6 +238,14 @@ tryConnectHostNext(ConnectState *connectState) {
 	assert(connectState->nd == NULL);
 
 	info = connectState->infoPtr;
+#ifdef UQM_3DS
+	if (info->ai_family == AF_INET) {
+		const struct sockaddr_in *in =
+				(const struct sockaddr_in *) info->ai_addr;
+		log_add(log_Info, "[3ds] network: connecting to %s port %u",
+				inet_ntoa(in->sin_addr), (unsigned) ntohs(in->sin_port));
+	}
+#endif
 
 	sock = Socket_openNative(info->ai_family, info->ai_socktype,
 			info->ai_protocol);

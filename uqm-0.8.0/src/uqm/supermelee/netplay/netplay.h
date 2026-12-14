@@ -54,7 +54,14 @@
 		 * every how many frames a checksum packet is sent. */
 
 #define NETPLAY_READBUFSIZE  2048
-#define NETPLAY_CONNECTTIMEOUT  2000
+#ifdef UQM_3DS
+	/* [3DS port] A console's Wi-Fi saves power by sleeping between beacons,
+	 * and a phone's hotspot can be slow to pass the first packets; 2 s
+	 * may be too short a wait for a connection to be made there. */
+#	define NETPLAY_CONNECTTIMEOUT  6000
+#else
+#	define NETPLAY_CONNECTTIMEOUT  2000
+#endif
 		/* Time to wait for a connect() to succeed. In ms. */
 //#define NETPLAY_LISTENTIMEOUT   30000
 //		/* Time to wait for a listen() to succeed. In ms. */

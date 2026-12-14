@@ -371,10 +371,12 @@ UQM3DS_ModStop (void)
 	LightLock_Unlock (&lock);
 }
 
+/* Paused music is not playing, as with UQM's streams (PlayingStream()):
+ * WaitForSoundEnd() must not wait for it. */
 int
 UQM3DS_ModPlaying (void)
 {
-	return ready && current != NULL && playing;
+	return ready && current != NULL && playing && !paused;
 }
 
 void

@@ -41,6 +41,10 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
+#ifdef UQM_3DS
+#	include <arpa/inet.h>
+#	include <netinet/in.h>
+#endif
 
 #define DEBUG_LISTEN_REF
 #ifdef DEBUG_LISTEN_REF
@@ -207,6 +211,23 @@ listenPortMulti(struct ListenState *listenState, struct addrinfo *info) {
 	addrOkCount = 0;
 	for (addrPtr = info; addrPtr != NULL; addrPtr = addrPtr->ai_next) {
 		NetDescriptor *nd;
+#ifdef UQM_3DS
+		// [3DS port] The console has IPv4 only. And what the system's
+		// getaddrinfo() gives for "any address of this machine" is not
+		// to be relied on (an emulator answers with the PC's own); make
+		// it the IPv4 "any" address.
+		if (addrPtr->ai_family != AF_INET) {
+			log_add(log_Info, "[3ds] network: not listening on address "
+					"family %d (IPv4 only)", addrPtr->ai_family);
+			continue;
+		}
+		{
+			struct sockaddr_in *in = (struct sockaddr_in *) addrPtr->ai_addr;
+			in->sin_addr.s_addr = htonl(INADDR_ANY);
+			log_add(log_Info, "[3ds] network: listening on port %u",
+					(unsigned) ntohs(in->sin_port));
+		}
+#endif
 		nd = listenPortSingle(listenState, addrPtr);
 		if (nd == NULL) {
 			// Failed. On to the next.
@@ -428,6 +449,13 @@ acceptSingleConnection(ListenState *listenState, NetDescriptor *nd) {
 	}
 #endif
 	
+#ifdef UQM_3DS
+	if (addr.ss_family == AF_INET) {
+		const struct sockaddr_in *in = (const struct sockaddr_in *) &addr;
+		log_add(log_Info, "[3ds] network: accepted a connection from %s",
+				inet_ntoa(in->sin_addr));
+	}
+#endif
 	newNd = NetDescriptor_new(acceptResult, NULL);
 	if (newNd == NULL) {
 		int savedErrno = errno;

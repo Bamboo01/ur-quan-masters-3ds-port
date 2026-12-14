@@ -24,6 +24,8 @@
  *  - While the game asks for text (a name, the star search), a keyboard.
  *  - Otherwise (main menu, intro): a card with the 3DS controls over the
  *    starfield from the credits.
+ *  - On all of them, a NOTES tab in the top right-hand corner, which
+ *    opens the notebook (notebook.c) over the whole screen.
  *
  * How it gets to the LCD:
  *
@@ -44,6 +46,7 @@
 
 #include "bottom.h"
 #include "meleeflag.h"
+#include "notebook.h"
 #include "shipcard.h"
 #include "uqm3ds.h"
 
@@ -69,6 +72,7 @@
 #include "libs/graphics/drawable.h"
 #include "libs/graphics/tfb_draw.h"
 #include "libs/log.h"
+#include "libs/memlib.h"
 #include "libs/mathlib.h"
 #include "libs/threadlib.h"
 #include "libs/timelib.h"
@@ -884,7 +888,8 @@ drawStatusColumn (const PANEL_STATE *ps)
 	SetContextFont (TinyFont);
 
 	y = 2;
-	drawText (COLUMN_MID, y + HEADER_HEIGHT - 2, ALIGN_CENTER,
+	// On the left: the NOTES tab has the column's right-hand corner.
+	drawText (COLUMN_LEFT, y + HEADER_HEIGHT - 2, ALIGN_LEFT,
 			CARGO_SELECTED_AMOUNT_COLOR, "FLAGSHIP");
 	y += HEADER_HEIGHT + LINE_SPACING - 1;
 
@@ -1163,6 +1168,7 @@ drawControlsView (const PANEL_STATE *ps)
 		{ "A STAR ON THE MAP", "PICK IT" },
 		{ "IT AGAIN, FLYING", "AUTO-PILOT" },
 		{ "SIDE PANEL", "THIS CARD" },
+		{ "NOTES TAB", "NOTEBOOK" },
 	};
 #define BOX_Y        30
 #define BOX_HEIGHT   188
@@ -1342,7 +1348,7 @@ drawKeyboardView (const PANEL_STATE *ps)
 	drawHeader (0, 1, PANEL_WIDTH, NULL);
 	drawText (4, 1 + HEADER_HEIGHT - 2, ALIGN_LEFT, SIS_TITLE_TEXT_COLOR,
 			"KEYBOARD");
-	drawText (PANEL_WIDTH - 4, 1 + HEADER_HEIGHT - 2, ALIGN_RIGHT,
+	drawText (NOTES_TAB_X - 4, 1 + HEADER_HEIGHT - 2, ALIGN_RIGHT,
 			HINT_TEXT_COLOR, "A: DONE   B: CANCEL   Y: DELETE");
 	drawText (PANEL_WIDTH / 2, 19, ALIGN_CENTER, CARGO_WORTH_COLOR,
 			"THE TEXT IS ON THE TOP SCREEN");
@@ -1494,6 +1500,175 @@ handleTap (void)
 		wantedView = VIEW_CONTROLS;
 	else
 		touchMap (x - MAP_X, y - MAP_Y);
+}
+
+// The NOTES tab, in the top right-hand corner of every picture.
+#define NOTES_PAPER_COLOR \
+		BUILD_COLOR (MAKE_RGB15 (0x01, 0x02, 0x06), 0x01)
+#define NOTES_INK_COLOR \
+		BUILD_COLOR (MAKE_RGB15 (0x1F, 0x1E, 0x16), 0x0E)
+static void
+drawNotesTab (void)
+{
+	RECT r;
+
+	r.corner.x = NOTES_TAB_X;
+	r.corner.y = NOTES_TAB_Y;
+	r.extent.width = NOTES_TAB_W;
+	r.extent.height = NOTES_TAB_H;
+	DrawStarConBox (&r, 1, SHADOWBOX_MEDIUM_COLOR, SHADOWBOX_DARK_COLOR,
+			TRUE, NOTES_PAPER_COLOR);
+	SetContextFont (TinyFont);
+	drawText (NOTES_TAB_X + NOTES_TAB_W / 2, NOTES_TAB_Y + 8, ALIGN_CENTER,
+			NOTES_INK_COLOR, "NOTES");
+}
+
+// A notebook button: a box, its label in the middle.
+static void
+drawNotesButton (COORD x, COORD y, COORD w, COORD h, Color face,
+		FONT font, COORD baseline, const char *label)
+{
+	RECT r;
+
+	r.corner.x = x;
+	r.corner.y = y;
+	r.extent.width = w;
+	r.extent.height = h;
+	DrawStarConBox (&r, 1, SHADOWBOX_MEDIUM_COLOR, SHADOWBOX_DARK_COLOR,
+			TRUE, face);
+	SetContextFont (font);
+	drawText (x + w / 2, y + baseline, ALIGN_CENTER,
+			CARGO_SELECTED_AMOUNT_COLOR, label);
+}
+
+// Draws the notebook's labels (see notebook.h) and hands them over. The
+// notebook is drawn by the main thread, which does not use the game's
+// graphics library; it copies from this picture.
+static void
+makeNotesKit (void)
+{
+#define NOTES_BAR_COLOR     BUILD_COLOR (MAKE_RGB15 (0x00, 0x00, 0x04), 0x00)
+#define NOTES_FACE_COLOR    PCMENU_BACKGROUND_COLOR
+#define NOTES_ON_COLOR      BUILD_COLOR (MAKE_RGB15 (0x00, 0x10, 0x00), 0x02)
+#define NOTES_ARMED_COLOR   BUILD_COLOR (MAKE_RGB15 (0x14, 0x02, 0x00), 0x04)
+	static const short xs[] = NOTES_BUTTON_XS;
+	static const short ws[] = NOTES_BUTTON_WS;
+	static NOTES_KIT kit;
+	static const char *const glyphs[NOTES_NUM_GLYPHS] =
+	{
+		"PAGE", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "/"
+	};
+	FRAME kitFrame;
+	CONTEXT oldContext;
+	TFB_Image *img;
+	SDL_Surface *surf;
+	unsigned int *pixels;
+	RECT r;
+	COORD x;
+	int row, i;
+
+	kitFrame = CaptureDrawable (CreateDrawable (WANT_PIXMAP, NOTES_W,
+			NOTES_KIT_H, 1));
+	if (!kitFrame)
+		return;
+	oldContext = SetContext (panelContext);
+	SetContextFGFrame (kitFrame);
+	SetContextBackGroundColor (NOTES_BAR_COLOR);
+	ClearDrawable ();
+
+	// The title bar.
+	r.corner.x = 0;
+	r.corner.y = 0;
+	r.extent.width = NOTES_W;
+	r.extent.height = NOTES_HEADER_H;
+	SetContextForeGroundColor (SIS_TITLE_BACKGROUND_COLOR);
+	DrawFilledRectangle (&r);
+	SetContextFont (StarConFont);
+	drawText (4, 11, ALIGN_LEFT, SIS_TITLE_TEXT_COLOR, "NOTEBOOK");
+	drawNotesButton (NOTES_CLOSE_X, 1, NOTES_CLOSE_W, NOTES_HEADER_H - 2,
+			NOTES_FACE_COLOR, TinyFont, 9, "CLOSE");
+
+	// The four rows of buttons.
+	for (row = 0; row < 4; ++row)
+	{
+		const COORD y = NOTES_KIT_FOOTER_Y (row);
+		const BOOLEAN eraser = (row & 1) != 0;
+		const BOOLEAN armed = row >= 2;
+
+		for (i = 0; i < NOTES_NUM_BUTTONS; ++i)
+		{
+			static const char *const labels[NOTES_NUM_BUTTONS] =
+					{ "<", "PEN", "ERASER", "CLEAR", ">" };
+			Color face = NOTES_FACE_COLOR;
+
+			if ((i == NOTES_BUTTON_PEN && !eraser)
+					|| (i == NOTES_BUTTON_ERASER && eraser))
+				face = NOTES_ON_COLOR;
+			if (i == NOTES_BUTTON_CLEAR && armed)
+				drawNotesButton (xs[i], y + 2, ws[i], NOTES_FOOTER_H - 4,
+						NOTES_ARMED_COLOR, TinyFont, 12, "TOUCH AGAIN");
+			else
+				drawNotesButton (xs[i], y + 2, ws[i], NOTES_FOOTER_H - 4,
+						face, StarConFont, 13, labels[i]);
+		}
+	}
+
+	// The glyphs of the page number, on the title bar's colour.
+	r.corner.y = NOTES_KIT_GLYPH_Y;
+	SetContextForeGroundColor (SIS_TITLE_BACKGROUND_COLOR);
+	DrawFilledRectangle (&r);
+	SetContextFont (TinyFont);
+	x = 2;
+	for (i = 0; i < NOTES_NUM_GLYPHS; ++i)
+	{
+		TEXT t;
+		RECT tr;
+
+		t.baseline.x = x;
+		t.baseline.y = NOTES_KIT_GLYPH_Y + 9;
+		t.align = ALIGN_LEFT;
+		t.pStr = glyphs[i];
+		t.CharCount = (COUNT)~0;
+		TextRect (&t, &tr, NULL);
+		drawText (x, NOTES_KIT_GLYPH_Y + 9, ALIGN_LEFT,
+				SIS_TITLE_TEXT_COLOR, glyphs[i]);
+		kit.glyphX[i] = (short) x;
+		// One pixel between glyphs; a space after "PAGE" and around "/".
+		kit.glyphW[i] = (short) (tr.extent.width + 1
+				+ (i == 0 ? 4 : i == NOTES_NUM_GLYPHS - 1 ? 1 : 0));
+		x += kit.glyphW[i] + 3;
+	}
+	SetContextFGFrame (workFrame);
+	SetContext (oldContext);
+
+	// Copy it out, for the main thread.
+	pixels = HMalloc (NOTES_W * NOTES_KIT_H * sizeof *pixels);
+	img = kitFrame->image;
+	LockMutex (img->mutex);
+	surf = img->NormalImg;
+	if (surf->format->BytesPerPixel == 4 && surf->w == NOTES_W
+			&& surf->h == NOTES_KIT_H)
+	{
+		for (row = 0; row < NOTES_KIT_H; ++row)
+			memcpy (pixels + row * NOTES_W,
+					(const BYTE *) surf->pixels + row * surf->pitch,
+					NOTES_W * sizeof *pixels);
+		kit.rshift = surf->format->Rshift;
+		kit.gshift = surf->format->Gshift;
+		kit.bshift = surf->format->Bshift;
+		kit.pixels = pixels;
+	}
+	UnlockMutex (img->mutex);
+	DestroyDrawable (ReleaseDrawable (kitFrame));
+
+	if (kit.pixels == NULL)
+	{
+		HFree (pixels);
+		log_add (log_Warning, "[3ds] notebook: its labels could not be "
+				"made; no notebook");
+		return;
+	}
+	UQM3DS_NotebookSetKit (&kit);
 }
 
 int
@@ -1660,6 +1835,7 @@ UQM3DS_BottomUpdate (void)
 		ready = initPanel ();
 		if (!ready)
 			return;
+		makeNotesKit ();
 	}
 
 	if (!keyboardUp)
@@ -1706,6 +1882,7 @@ UQM3DS_BottomUpdate (void)
 		drawKeyboardView (&ps);
 	else
 		drawControlsView (&ps);
+	drawNotesTab ();
 
 	// Publish: one blit, done under shownFrame's image lock, so the main
 	// thread sees either the old picture or the new one.
@@ -1737,6 +1914,15 @@ UQM3DS_BottomPresent (void)
 
 	if (gen == 0)
 		return;  // Nothing drawn yet.
+
+	// The notebook, while it is open, has the screen; when it closes,
+	// the picture goes back at once.
+	if (UQM3DS_NotebookPresent ())
+	{
+		shownGeneration = gen - 1;
+		lastBlit = 0;
+		return;
+	}
 
 	// Also refresh once a second: the LCD's contents are lost when the
 	// video mode is set again and over a trip to the HOME menu.

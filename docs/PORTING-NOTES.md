@@ -168,7 +168,9 @@ A `DEBUG_TOOLS=1` build adds:
   `left` `right` (D-pad), `a` `b` `x` `y` `l` `r` `start` `select` `zl`
   `zr`, `hold <button> <ms>` (hold any of those), `press <button>` and
   `release <button>` (held while the script goes on), `tap <x> <y>`
-  (touch the bottom screen), `shot <name>` (save `<name>.bmp` for the
+  (touch the bottom screen), `drag <x> <y> <x> <y> ...` (touch events
+  along a path), `pen <x> <y> <x> <y> ...` (made-up touch screen
+  readings along a path for the notebook, see "Notebook"), `shot <name>` (save `<name>.bmp` for the
   game's top-screen picture, `<name>_lcd.bmp` for what the top LCD's
   framebuffer holds, and `<name>_bot.bmp` for the bottom screen), `burst <name> <n>` (save
   the next n pictures of the top screen, up to 16, as `<name>_00.bmp`...
@@ -267,7 +269,14 @@ next step put it right with a jump back, 24 times a second.
   ship is drawn a step late, so the shot starts where the ship is drawn.
   A new laser never moves by its velocity, which UQM uses for its length
   and direction; it was being drawn a whole length back, out of the back
-  of its ship.
+  of its ship. The ship is found through the element's `pParent`, which
+  is a ship only in battle: in a solar system an alien fleet's element
+  keeps its IP group there (ipdisp.c). An IP_GROUP is smaller than a
+  STARSHIP, so `hShip` was read from the next slot of the group table:
+  zero (harmless) beside a lone group such as the Zoq-Fot-Pik scout,
+  but another group's data in a system with several, which stopped the
+  game on an assertion (the Spathi's, after Pluto). Only pointers into
+  `race_q` count now.
 - A step that zooms the view, or jumps it (a ship warps in or
   teleports), is shown on its own, as before. With Setup's smooth melee
   zoom (the port's default is the stepped zoom) that means none in
@@ -394,6 +403,17 @@ showed the music; with the music on the DSP there is nothing to show
 and it stays flat. `dspmusic = BOOLEAN:false` in `userdata/uqm.cfg`
 puts MikMod back.
 
+The music on the DSP is outside UQM's sound sources, so everything that
+asks whether music is playing has to ask the DSP player too. `PLRPlaying`
+did from the start; `SoundPlaying` (in `libs/sound/sound.c`, behind
+`WaitForSoundEnd (TFBSOUND_WAIT_ALL)`) did not until the first console
+report: the red alert jingle at the start of an encounter
+(`InitEncounter`, which waits for it to end and then stops the music)
+was stopped as soon as it started. Paused music counts as not playing,
+as with UQM's own streams. In Azahar this only shows with the PC music
+chosen and a `dspfirm.cdc` (a dummy one does) on its SD card: without
+one, the music falls back to MikMod.
+
 ## Bottom screen
 
 The game draws its one 320×240 screen on the top LCD. The bottom LCD
@@ -496,6 +516,61 @@ then off after one capital, as on a phone), DEL, a cursor left and right,
 CANCEL and DONE. The text itself is where the game always shows it, on
 the top screen. The buttons keep working as before.
 
+### Notebook
+
+A NOTES tab sits in the top right-hand corner of every bottom-screen
+picture; the right-hand texts of the title bars that were there moved
+left (or, on the full ship card and the Sa-Matra's screen, to the left
+side). Touching it opens a notebook over the whole bottom screen: 20
+lined pages to write on by hand, with PEN, ERASER, CLEAR (a second touch
+within 2.5 s wipes the page), `<` and `>`, and CLOSE where the tab was.
+It is worked by touch alone, so the buttons keep driving the game: the
+answers in a conversation can be picked with it open.
+
+It runs entirely on the main thread (`notebook.c`): the buttons take
+SDL's touch events from the event loop, and the picture is put together
+and copied to the LCD there, at most 60 times a second, so the ink keeps
+up with the stylus whatever the game thread is doing.
+
+The ink does not come from those events. The first version drew from
+SDL's mouse motion events, which come once a pass of the main loop (30
+to 60 a second), joined with straight lines; on a console the user found
+it "horrendous": every curve came out as corners. Now each pass reads
+all the readings the HID module took since the last pass (about 234 a
+second; it keeps the last eight, in HID shared memory, the touch screen
+part at word 42: index of the newest entry at word 4, entries of x | y <<
+16 and a "down" word from word 8). After a pass longer than the eight
+last (34 ms) it takes all eight. Each touch's readings go through:
+
+- a median of three, which takes out single stray readings;
+- a "1 euro" filter (Casiez et al.): a low-pass whose cutoff rises with
+  the stylus's speed, 6 Hz at rest and 0.1 Hz more per pixel a second,
+  so a slow stylus is smoothed hard (the screen's jitter of a pixel goes)
+  and a fast one barely lags;
+- a round tip of radius 1.05 (a line two pixels wide) put down every half
+  pixel, at fractions of a pixel; on lifting, the line is drawn on to the
+  last reading, which the filter lags behind.
+
+A single "up" reading in the middle of a touch (a light touch on a
+resistive screen) does not lift the pen: it takes two in a row. A touch
+that starts off the page (on a button, or the tab that opened the
+notebook) never writes. The debug build's scripted input has `pen x y x
+y ...`, which feeds made-up readings, a pixel off at random, at that rate
+(the emulator's own touch screen cannot be driven from a script). The main thread does not draw
+with UQM's graphics library, so the game thread draws the labels once
+(the title bar, the four states of the button row, and the glyphs of the
+page number) into a picture that the notebook copies from. While the
+notebook is open no tap reaches the bottom screen's other uses; when it
+closes, the last picture the game thread made goes back up.
+
+Pages are one bit a pixel in memory (20 x 8 KB), and on the SD card as
+two-colour BMPs, `userdata/notes/pageNN.bmp`, which open on a PC: written
+when a page is turned, when the notebook closes, 2 s after the stylus is
+lifted, and on going to the HOME menu, to sleep or quitting (the APT
+hook). A page wiped clean has its file removed. A file that is not one
+the game wrote (say, saved over on a PC in another format) is not read;
+the log says so.
+
 ### How it reaches the LCD
 
 SDL only owns the top screen. The game thread
@@ -545,6 +620,49 @@ How it works, in `platform/3ds/`:
   wireless service delivers single packets and may drop them. A small
   reliable stream on top of the packets stands in for the TCP connection,
   and `libs/network` treats it as one more socket.
+
+What the first tries between two consoles showed (2026-12), and what
+changed:
+
+- **Battles over local wireless stood still for up to half a second at
+  a time.** When the other side's input for a frame is late, UQM waits
+  for it with a 500 ms timeout. A TCP socket's `poll()` returns the
+  moment data comes in, but the stream is not something `poll()` knows,
+  and the port's `select()` looked at it once and then slept the whole
+  timeout. It now waits in steps of 4 ms, looking at the stream after
+  each, and a step ends early when a packet arrives (`select3DS()` in
+  `netmanager_bsd.c`, `UQM3DS_Stream_Wait()`).
+- **Lost packets cost a frame or more each.** Whenever there is new data
+  to send and everything not yet acknowledged fits in one packet, it is
+  all sent again with the new data, so a lost packet is made good by the
+  next one (a battle sends a few dozen bytes a frame); the receiver takes
+  the part of a packet past what it has. Resending after silence still
+  backs that up, after 80 ms instead of 150. Measured between two
+  emulators with 10% loss, 40 ms lag and up to 30 ms jitter each way
+  (`netsim.txt`, below): a battle at 24 steps a second, as without loss,
+  where it ran at about 12 before; no loss of sync in either run.
+- **Local wireless games dropped after a while.** The stream only sent,
+  acknowledged and kept the other side hearing from it when the game
+  thread looked at the network; any 8 s without that (a screen with no
+  network code, a long load) and the other side gave up. The stream now
+  has a thread of its own that does all that every 5 ms or as soon as a
+  packet arrives, as a system's TCP does; the game thread's calls share
+  a lock with it.
+- **Wi-Fi: the game was found, but joining it timed out.** What the
+  system's `getaddrinfo()` gives for "any address of this machine" is
+  used upstream as the address to listen on; an emulator answers with
+  the PC's own, so this was never tried with the console's. The port now
+  listens on the IPv4 any-address itself, and logs each step of hosting
+  and joining (`[3ds] network:` lines: the port listened on, who was
+  accepted, where it connects, connected, refused, or no answer). Each
+  attempt to connect now waits 6 s for an answer instead of 2 (a phone's
+  hotspot and the console's Wi-Fi power saving may be slow with the first
+  packets). Not yet confirmed on consoles.
+- Debug builds can make the test link (the stream over UDP between two
+  emulators) lose, delay and reorder packets: `/3ds/uqm/netsim.txt` with
+  `drop <percent>`, `lag <ms>`, `jitter <ms>`, read when the link opens.
+  The stream logs how many packets it sent, resent and received when it
+  closes, and why it gave up on the other side if it did.
 
 ### The flagship in Super Melee
 
@@ -644,6 +762,17 @@ campaign, and plays Super Melee. Found there and fixed since:
 - The PC music now plays on the DSP's voices instead of through MikMod
   (see "The PC music on the DSP"): next to no CPU for it at all. Not yet
   heard on a console.
+- Sixth report (Old 3DS XL): going into the Spathi's star system after
+  meeting Fwiffo crashed the game (the 60 fps code, see "Frame rate").
+  Then: local wireless battles slow and dropping, Wi-Fi games that could
+  not be joined (see "Super Melee over the network").
+- Seventh report: the red alert jingle before an encounter did not play
+  (the DSP music was not counted as playing, see "The PC music on the
+  DSP"), and writing in the notebook was all corners (it drew from the
+  event loop's touch events; it now reads every reading of the touch
+  screen and smooths them, see "Notebook"). Both checked in the
+  emulator: the jingle played to its end on the DSP; scripted pen
+  readings with a pixel of jitter drew round circles and loops.
 
 The new versions of all of these have not been on a console yet.
 
@@ -788,7 +917,8 @@ follows its design.
 | `platform/3ds/modplay.c`, `moddsp.c` | The PC music's modules played by the DSP's voices: a ProTracker player, and what hands it to the DSP |
 | `tools/modtest/render.c` | Plays a module through `modplay.c` into a WAV file on a PC, for checking it against MikMod |
 | `platform/3ds/texts.c` | Game and Setup texts that name keyboard keys, put in 3DS buttons |
-| `platform/3ds/bottom.c` | What the bottom screen shows (star map and its touch controls, ship status, controls card, the flagship editor button, which ship cards, the keyboard) |
+| `platform/3ds/bottom.c` | What the bottom screen shows (star map and its touch controls, ship status, controls card, the flagship editor button, which ship cards, the keyboard, the NOTES tab) |
+| `platform/3ds/notebook.c` | The notebook: pages, touch, drawing and saving, on the main thread |
 | `platform/3ds/shipcard.c` | The ship cards: the texts and ratings for each ship, and how a card is drawn; the Sa-Matra's screen |
 | `platform/3ds/lobby.c` | The Super Melee network dialog: finding and hosting games |
 | `platform/3ds/netlocal.c` | Local wireless play, and the reliable stream it runs on |

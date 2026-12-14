@@ -930,6 +930,30 @@ TweenFine (COORD c, COORD orgc)
 				/ (zoom_out << ONE_SHIFT);
 }
 
+// Whether p is one of the battle's ships (a link of race_q). An element's
+// pParent is not always one: in a solar system an NPC fleet's element
+// holds its IP_GROUP there (ipdisp.c), so it must not be read as a
+// STARSHIP.
+static BOOLEAN
+TweenIsBattleShip (const void *p)
+{
+	COUNT i;
+
+	if (p == NULL)
+		return FALSE;
+	for (i = 0; i < NUM_PLAYERS; i++)
+	{
+		const QUEUE *pq = &race_q[i];
+		const BYTE *start = pq->pq_tab;
+
+		if (start != NULL && (const BYTE *) p >= start
+				&& (const BYTE *) p
+					< start + pq->object_size * pq->num_objects)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 // Called by PostProcessQueue() for every element that stays in play,
 // after it has been placed: notes where exactly it is, and how far its
 // velocity and the scrolling of the view move it in a step (for something
@@ -953,7 +977,7 @@ TweenNoteElement (ELEMENT *ElementPtr, GRAPHICS_PRIM type)
 		STARSHIP *StarShipPtr;
 
 		GetElementStarShip (ElementPtr, &StarShipPtr);
-		if (StarShipPtr != NULL && StarShipPtr->hShip)
+		if (TweenIsBattleShip (StarShipPtr) && StarShipPtr->hShip)
 		{
 			ELEMENT *ShipPtr;
 

@@ -330,12 +330,97 @@ static int udpFd = -1;
 static struct sockaddr_in udpPeer;
 static bool udpPeerKnown;
 
+/* A bad radio, simulated: /3ds/uqm/netsim.txt, read when a test stream
+ * opens, may hold "drop <percent>", "lag <ms>" and "jitter <ms>" (one a
+ * line). Sent packets are then lost at random, or held back for lag ms
+ * plus up to jitter ms more (which also puts some out of order). */
+#define SIM_MAX_HELD 256
+#define HEADER_SIZE_FOR_SIM 1100
+		/* at least a stream packet: header and the largest payload */
+#define UQM3DS_SIM_FILE "/3ds/uqm/netsim.txt"
+typedef struct
+{
+	u64 due;
+	int len;
+	u8 data[HEADER_SIZE_FOR_SIM];
+} SimPacket;
+static int simDrop, simLag, simJitter;
+static SimPacket *simHeld;
+static int simNumHeld;
+
 static void
-udpTransportSend (const void *buf, int len)
+simLoad (void)
+{
+	FILE *f = fopen (UQM3DS_SIM_FILE, "r");
+	char word[16];
+	int value;
+
+	simDrop = simLag = simJitter = 0;
+	if (f == NULL)
+		return;
+	while (fscanf (f, "%15s %d", word, &value) == 2)
+	{
+		if (strcmp (word, "drop") == 0)
+			simDrop = value;
+		else if (strcmp (word, "lag") == 0)
+			simLag = value;
+		else if (strcmp (word, "jitter") == 0)
+			simJitter = value;
+	}
+	fclose (f);
+	fprintf (stderr, "[3ds] test stream: simulating %d%% loss, %d ms lag, "
+			"%d ms jitter\n", simDrop, simLag, simJitter);
+	if ((simLag || simJitter) && simHeld == NULL)
+		simHeld = malloc (SIM_MAX_HELD * sizeof *simHeld);
+}
+
+static void
+udpSendNow (const void *buf, int len)
 {
 	if (udpFd >= 0 && udpPeerKnown)
 		sendto (udpFd, buf, len, 0, (struct sockaddr *) &udpPeer,
 				sizeof udpPeer);
+}
+
+/* Sends what is held back and due. */
+static void
+simFlush (void)
+{
+	const u64 now = osGetTime ();
+	int i = 0;
+
+	while (i < simNumHeld)
+	{
+		if (simHeld[i].due <= now)
+		{
+			udpSendNow (simHeld[i].data, simHeld[i].len);
+			simHeld[i] = simHeld[--simNumHeld];
+		}
+		else
+			i++;
+	}
+}
+
+static void
+udpTransportSend (const void *buf, int len)
+{
+	if (simDrop > 0 && rand () % 100 < simDrop)
+		return;
+	if (simHeld != NULL && (simLag || simJitter))
+	{
+		SimPacket *p;
+
+		simFlush ();
+		if (simNumHeld == SIM_MAX_HELD || len > (int) sizeof p->data)
+			return;  /* a full queue drops, like a real one */
+		p = &simHeld[simNumHeld++];
+		p->due = osGetTime () + simLag
+				+ (simJitter ? rand () % (simJitter + 1) : 0);
+		p->len = len;
+		memcpy (p->data, buf, len);
+		return;
+	}
+	udpSendNow (buf, len);
 }
 
 static int
@@ -347,6 +432,8 @@ udpTransportRecv (void *buf, int max)
 
 	if (udpFd < 0)
 		return 0;
+	if (simNumHeld > 0)
+		simFlush ();
 	n = recvfrom (udpFd, buf, max, 0, (struct sockaddr *) &from, &fromLen);
 	if (n <= 0)
 		return 0;
@@ -376,6 +463,8 @@ UQM3DS_Stream_OpenUdp (int host, const char *address, int udpPort)
 	struct sockaddr_in addr;
 
 	UQM3DS_Stream_Close ();
+	simLoad ();
+	simNumHeld = 0;
 	udpFd = socket (AF_INET, SOCK_DGRAM, 0);
 	if (udpFd < 0)
 		return -1;
@@ -445,7 +534,8 @@ UQM3DS_Stream_OpenUdp (int host, const char *address, int udpPort)
 		/* Bytes sent but not yet acknowledged. */
 
 #define HELLO_INTERVAL_MS     200
-#define RESEND_MS             150
+#define RESEND_MS             80
+		/* Well above local wireless's round trip, which is a few ms. */
 #define KEEPALIVE_MS          300
 #define PEER_TIMEOUT_MS       8000
 
@@ -481,9 +571,81 @@ typedef struct
 	u64 lastProgressTime;
 			/* When sendAcked last moved, or sending last (re)started. */
 	u64 lastHeardTime;
+	u32 packetsSent, packetsResent, packetsReceived;
+			/* For the log. */
 } Stream;
 
 static Stream *stream;
+
+/* The stream is looked after by a thread of its own, as a system's TCP
+ * is: it takes in packets, acknowledges them, resends and keeps the
+ * other side hearing from us, also while the game thread is busy with
+ * something that does not look at the network (loading a battle, a
+ * screen without network code). Over local wireless the other side gives
+ * up after PEER_TIMEOUT_MS of silence, which a busy game thread alone
+ * could cause. streamLock guards the stream; the game thread's calls
+ * take it too. */
+#define STREAM_THREAD_PERIOD_MS 5
+static LightLock streamLock;
+static bool streamLockReady;
+static Thread streamThread;
+static volatile bool streamThreadStop;
+static LightEvent streamEvent;
+		/* Signalled when something came in, for UQM3DS_Stream_Wait(). */
+
+static int streamPollLocked (void);
+
+static void
+streamThreadFunc (void *arg)
+{
+	(void) arg;
+	while (!streamThreadStop)
+	{
+		bool uds;
+
+		LightLock_Lock (&streamLock);
+		if (stream != NULL)
+			streamPollLocked ();
+		uds = stream != NULL && stream->transport == &udsTransport
+				&& udsInNetwork;
+		LightLock_Unlock (&streamLock);
+		/* Woken early by a local wireless packet. */
+		if (uds)
+			svcWaitSynchronization (udsBind_.event,
+					STREAM_THREAD_PERIOD_MS * 1000000LL);
+		else
+			svcSleepThread (STREAM_THREAD_PERIOD_MS * 1000000LL);
+	}
+}
+
+static void
+streamThreadStart (void)
+{
+	s32 prio = 0x30;
+
+	svcGetThreadPriority (&prio, CUR_THREAD_HANDLE);
+	/* Above the game's threads: it only wakes for a moment at a time. */
+	prio -= 3;
+	if (prio < 0x19)
+		prio = 0x19;
+	streamThreadStop = false;
+	streamThread = threadCreate (streamThreadFunc, NULL, 16 * 1024, prio,
+			-2, false);
+	if (streamThread == NULL)
+		fprintf (stderr, "[3ds] local stream: no thread of its own; only "
+				"looked after when the game polls\n");
+}
+
+static void
+streamThreadStopAndJoin (void)
+{
+	if (streamThread == NULL)
+		return;
+	streamThreadStop = true;
+	threadJoin (streamThread, U64_MAX);
+	threadFree (streamThread);
+	streamThread = NULL;
+}
 
 static void
 put16 (u8 *p, u16 v)
@@ -517,16 +679,28 @@ get32 (const u8 *p)
 static void
 streamOpen (const Transport *transport, bool waitForever)
 {
+	Stream *s;
+
+	if (!streamLockReady)
+	{
+		LightLock_Init (&streamLock);
+		LightEvent_Init (&streamEvent, RESET_ONESHOT);
+		streamLockReady = true;
+	}
 	UQM3DS_Stream_Close ();
-	stream = calloc (1, sizeof *stream);
-	if (stream == NULL)
+	s = calloc (1, sizeof *s);
+	if (s == NULL)
 		return;
-	stream->transport = transport;
-	stream->waitForever = waitForever;
+	s->transport = transport;
+	s->waitForever = waitForever;
 	do
-		stream->session = (u16) (svcGetSystemTick () >> 4);
-	while (stream->session == 0);
-	stream->lastHeardTime = osGetTime ();
+		s->session = (u16) (svcGetSystemTick () >> 4);
+	while (s->session == 0);
+	s->lastHeardTime = osGetTime ();
+	LightLock_Lock (&streamLock);
+	stream = s;
+	LightLock_Unlock (&streamLock);
+	streamThreadStart ();
 }
 
 /* Header: magic, type, payload length (2), our session (2), the session
@@ -547,6 +721,7 @@ sendPacket (int type, u32 offset, const u8 *payload, int len)
 	if (len > 0)
 		memcpy (packet + HEADER_SIZE, payload, len);
 	stream->transport->send (packet, HEADER_SIZE + len);
+	stream->packetsSent++;
 	stream->lastSendTime = osGetTime ();
 	stream->ackDue = false;
 }
@@ -597,21 +772,29 @@ receivePackets (void)
 			stream->lastProgressTime = stream->lastHeardTime;
 		}
 
+		stream->packetsReceived++;
 		if (type == PACKET_BYE)
 		{
 			stream->peerClosed = true;
+			fprintf (stderr, "[3ds] local stream: the other side closed "
+					"it\n");
 		}
 		else if (type == PACKET_DATA && len > 0)
 		{
 			const u32 space = BUFFER_SIZE
 					- (stream->recvNext - stream->recvRead);
-			if (offset == stream->recvNext && (u32) len <= space)
+			/* Data may start before what we have (it is sent again with
+			 * whatever is new, see UQM3DS_Stream_Poll()); the part past
+			 * recvNext is taken. */
+			const u32 skip = stream->recvNext - offset;
+			if ((s32) skip >= 0 && skip < (u32) len
+					&& (u32) len - skip <= space)
 			{
-				int i;
-				for (i = 0; i < len; i++)
-					stream->recvBuf[(stream->recvNext + i)
-							& (BUFFER_SIZE - 1)] = packet[HEADER_SIZE + i];
-				stream->recvNext += len;
+				u32 i;
+				for (i = skip; i < (u32) len; i++)
+					stream->recvBuf[(offset + i) & (BUFFER_SIZE - 1)] =
+							packet[HEADER_SIZE + i];
+				stream->recvNext = offset + len;
 			}
 			/* In order or not, say where we are. */
 			stream->ackDue = true;
@@ -622,18 +805,41 @@ receivePackets (void)
 int
 UQM3DS_Stream_Poll (void)
 {
+	int flags;
+
+	if (!streamLockReady)
+		return 0;
+	LightLock_Lock (&streamLock);
+	flags = stream != NULL ? streamPollLocked () : 0;
+	LightLock_Unlock (&streamLock);
+	return flags;
+}
+
+static int
+streamPollLocked (void)
+{
 	u64 now;
 	int flags = UQM3DS_STREAM_OPEN;
+	const u32 recvBefore = stream->recvNext;
+	const bool closedBefore = stream->peerClosed;
+	const bool seenBefore = stream->peerSeen;
 
-	if (stream == NULL)
-		return 0;
-
+	/* The bind's event says a packet came in. Cleared before taking what
+	 * is waiting, so one that comes in afterwards sets it again for
+	 * UQM3DS_Stream_Wait(). */
+	if (stream->transport == &udsTransport && udsInNetwork)
+		svcClearEvent (udsBind_.event);
 	receivePackets ();
 	now = osGetTime ();
 
 	if (!stream->peerClosed && now - stream->lastHeardTime > PEER_TIMEOUT_MS
 			&& (stream->peerSeen || !stream->waitForever))
+	{
 		stream->peerClosed = true;
+		fprintf (stderr, "[3ds] local stream: nothing heard from the other "
+				"side for %u ms; giving up\n",
+				(unsigned) (now - stream->lastHeardTime));
+	}
 
 	if (!stream->peerClosed)
 	{
@@ -648,9 +854,19 @@ UQM3DS_Stream_Poll (void)
 			if (stream->sendNext != stream->sendAcked
 					&& now - stream->lastProgressTime >= RESEND_MS)
 			{
+				stream->packetsResent++;
 				stream->sendNext = stream->sendAcked;
 				stream->lastProgressTime = now;
 			}
+
+			/* Something new to send, and all that is not acknowledged yet
+			 * fits in one packet: send it all again with the new data, so
+			 * that a lost packet costs nothing more than the next one
+			 * arriving (a battle sends a few dozen bytes a frame), rather
+			 * than waiting RESEND_MS for the other side to stay quiet. */
+			if (stream->sendNext != stream->sendEnd
+					&& stream->sendEnd - stream->sendAcked <= MAX_PAYLOAD)
+				stream->sendNext = stream->sendAcked;
 
 			while (stream->sendNext != stream->sendEnd
 					&& stream->sendNext - stream->sendAcked < MAX_IN_FLIGHT)
@@ -677,6 +893,10 @@ UQM3DS_Stream_Poll (void)
 		}
 	}
 
+	if (stream->recvNext != recvBefore || stream->peerClosed != closedBefore
+			|| stream->peerSeen != seenBefore)
+		LightEvent_Signal (&streamEvent);
+
 	if (stream->peerSeen)
 		flags |= UQM3DS_STREAM_CONNECTED;
 	if (stream->peerClosed)
@@ -689,6 +909,17 @@ UQM3DS_Stream_Poll (void)
 	return flags;
 }
 
+void
+UQM3DS_Stream_Wait (int ms)
+{
+	if (ms <= 0)
+		return;
+	if (streamLockReady && streamThread != NULL)
+		LightEvent_WaitTimeout (&streamEvent, (s64) ms * 1000000);
+	else
+		svcSleepThread ((s64) ms * 1000000);
+}
+
 int
 UQM3DS_Stream_Send (const void *buf, int len)
 {
@@ -696,13 +927,21 @@ UQM3DS_Stream_Send (const void *buf, int len)
 	u32 space;
 	int i;
 
+	if (!streamLockReady)
+	{
+		errno = ENOTCONN;
+		return -1;
+	}
+	LightLock_Lock (&streamLock);
 	if (stream == NULL)
 	{
+		LightLock_Unlock (&streamLock);
 		errno = ENOTCONN;
 		return -1;
 	}
 	if (stream->peerClosed)
 	{
+		LightLock_Unlock (&streamLock);
 		errno = ECONNRESET;
 		return -1;
 	}
@@ -713,6 +952,7 @@ UQM3DS_Stream_Send (const void *buf, int len)
 	space = BUFFER_SIZE - (stream->sendEnd - stream->sendAcked);
 	if ((u32) len > space)
 	{
+		LightLock_Unlock (&streamLock);
 		errno = EWOULDBLOCK;
 		return -1;
 	}
@@ -721,7 +961,8 @@ UQM3DS_Stream_Send (const void *buf, int len)
 	stream->sendEnd += len;
 	/* Out at once rather than at the next poll: input is sent every
 	 * frame and should not wait for one. */
-	UQM3DS_Stream_Poll ();
+	streamPollLocked ();
+	LightLock_Unlock (&streamLock);
 	return len;
 }
 
@@ -732,15 +973,24 @@ UQM3DS_Stream_Recv (void *buf, int len)
 	u32 available;
 	int i;
 
+	if (!streamLockReady)
+	{
+		errno = ENOTCONN;
+		return -1;
+	}
+	LightLock_Lock (&streamLock);
 	if (stream == NULL)
 	{
+		LightLock_Unlock (&streamLock);
 		errno = ENOTCONN;
 		return -1;
 	}
 	available = stream->recvNext - stream->recvRead;
 	if (available == 0)
 	{
-		if (stream->peerClosed)
+		const bool closed = stream->peerClosed;
+		LightLock_Unlock (&streamLock);
+		if (closed)
 			return 0;
 		errno = EWOULDBLOCK;
 		return -1;
@@ -750,6 +1000,7 @@ UQM3DS_Stream_Recv (void *buf, int len)
 	for (i = 0; i < len; i++)
 		dst[i] = stream->recvBuf[(stream->recvRead + i) & (BUFFER_SIZE - 1)];
 	stream->recvRead += len;
+	LightLock_Unlock (&streamLock);
 	return len;
 }
 
@@ -758,8 +1009,21 @@ UQM3DS_Stream_Close (void)
 {
 	int i;
 
-	if (stream == NULL)
+	if (!streamLockReady)
 		return;
+	streamThreadStopAndJoin ();
+	LightLock_Lock (&streamLock);
+	if (stream == NULL)
+	{
+		LightLock_Unlock (&streamLock);
+		return;
+	}
+	fprintf (stderr, "[3ds] local stream closed: %u packets sent (%u times "
+			"going back to resend), %u received; %u bytes sent, %u "
+			"received\n", (unsigned) stream->packetsSent,
+			(unsigned) stream->packetsResent,
+			(unsigned) stream->packetsReceived, (unsigned) stream->sendEnd,
+			(unsigned) stream->recvNext);
 	if (stream->peerSeen && !stream->peerClosed)
 	{	/* No acknowledgement for this one; say it a few times. */
 		for (i = 0; i < 3; i++)
@@ -769,4 +1033,5 @@ UQM3DS_Stream_Close (void)
 		stream->transport->close ();
 	free (stream);
 	stream = NULL;
+	LightLock_Unlock (&streamLock);
 }

@@ -95,7 +95,13 @@ Either way:
   - a screen of its own for the last battle, with the Sa-Matra's shield
     generators spinning and going dark as they fall;
   - an on-screen keyboard wherever the game asks for text;
-  - the controls, and which add-ons the game found, on the main menu.
+  - the controls, and which add-ons the game found, on the main menu;
+  - a **notebook**, opened from the NOTES tab in the corner of every
+    bottom screen: 20 lined pages to write on with the stylus, with a pen,
+    an eraser and a CLEAR (touch it twice). It works by touch alone, so
+    the game's buttons keep working while it's open: you can take notes
+    mid-conversation and still pick your answers. Each page is saved as a
+    picture you can open on a PC, `sdmc:/3ds/uqm/userdata/notes/pageNN.bmp`.
 - **Super Melee extras**:
   - **The flagship as a melee ship**, designed in an editor (the
     starbase outfitting screen, cut down to what matters in a fight; open
@@ -300,6 +306,11 @@ steps can't come faster. The port draws frames in between:
   that moved new objects by their velocity drew every laser a whole
   length back, out of the back of its ship. New shots and lasers now
   move with their own ship for their first step.
+- **An object's "parent" is a ship only in battle.** In a solar system,
+  an alien fleet's marker keeps its fleet record there. Reading that as
+  a ship crashed the game on entering the Spathi system, the first one
+  with several fleets in it; one fleet alone (the Zoq-Fot-Pik scout)
+  happened to read as "no ship". Only real battle ships count now.
 - A zoom, a warp-in or a teleport is drawn as a plain step, with no
   frames in between.
 
@@ -340,9 +351,13 @@ steps can't come faster. The port draws frames in between:
 
 ## Known issues and untested
 
-- **Local wireless between two consoles** has never been seen to work:
-  emulators can't find each other that way. The Wi-Fi lobby was tested
-  between two emulators.
+- **Network play between two consoles** is still being sorted out. The
+  first tries found local wireless battles stalling and games dropping
+  after a while, and Wi-Fi games that were found but couldn't be joined;
+  fixes for all three are in, tested between two emulators (emulators
+  have no local wireless, so its stream code is tested over UDP) but not
+  yet on consoles. If it still fails, `uqm.log` from both consoles says
+  where (`[3ds] network:` and `[3ds] local stream` lines).
 - **Old 3DS**: untested, and likely slower. The 60 fps frames back off
   automatically when the game's steps start running late.
 - Network play against UQM on a PC, and a connection dropping mid-battle.
@@ -362,7 +377,7 @@ steps can't come faster. The port draws frames in between:
 
 | Path | What |
 |---|---|
-| `platform/3ds/` | The port's own code: startup and system glue (`uqm3ds.c`), top-screen presenter (`present.c`), bottom screen (`bottom.c`), ship cards (`shipcard.c`), melee flagship (`meleeflag.c`), network lobby and local wireless (`lobby.c`, `netlocal.c`), DSP music (`modplay.c`, `moddsp.c`), button texts (`texts.c`), title settings (`uqm.rsf`) |
+| `platform/3ds/` | The port's own code: startup and system glue (`uqm3ds.c`), top-screen presenter (`present.c`), bottom screen (`bottom.c`), ship cards (`shipcard.c`), notebook (`notebook.c`), melee flagship (`meleeflag.c`), network lobby and local wireless (`lobby.c`, `netlocal.c`), DSP music (`modplay.c`, `moddsp.c`), button texts (`texts.c`), title settings (`uqm.rsf`) |
 | `uqm-0.8.0/` | UQM 0.8.0's source with the port's changes, each marked `[3DS port]` |
 | `patches/` | Those changes as one patch against upstream |
 | `tools/` | Content download, `.cia` packing and banner, test saves, module test renderer, release files |

@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <malloc.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 #include <sys/stat.h>
 
 #include "uqm3ds.h"
+#include "notebook.h"
 #include "libs/log.h"
 
 /* libctru reads these (weak) symbols before main().
@@ -232,6 +234,10 @@ aptHookFunc (APT_HookType type, void *param)
 		case APTHOOK_ONSUSPEND:
 		case APTHOOK_ONSLEEP:
 			GameActive = 0;
+			UQM3DS_NotebookFlush ();
+			break;
+		case APTHOOK_ONEXIT:
+			UQM3DS_NotebookFlush ();
 			break;
 		case APTHOOK_ONRESTORE:
 		case APTHOOK_ONWAKEUP:
@@ -664,7 +670,10 @@ UQM3DS_TouchEvent (int x, int y, int down)
 {
 	const unsigned int head = tapHead;
 
-	if (!down || head - tapTail >= TAP_QUEUE_SIZE)
+	/* The notebook first: its tab, and everything while it is open. */
+	if (UQM3DS_NotebookTouch (x, y, down))
+		return;
+	if (down != 1 || head - tapTail >= TAP_QUEUE_SIZE)
 		return;
 	tapX[head % TAP_QUEUE_SIZE] = x;
 	tapY[head % TAP_QUEUE_SIZE] = y;
@@ -968,6 +977,14 @@ screenshotThread (void *unused)
  *     press <button>                any of the above, held until
  *     release <button>              released (other steps go on meanwhile)
  *     tap <x> <y>                   touch the bottom screen at (x, y)
+ *     drag <x> <y> <x> <y> ...      touch at the first point, move the
+ *                                   stylus through the others (about
+ *                                   1/4 s from point to point), lift it
+ *     pen <x> <y> <x> <y> ...       the same as readings of the touch
+ *                                   screen for the notebook, which draws
+ *                                   from those: one every 4 ms, at 150
+ *                                   pixels a second, a pixel off at
+ *                                   random as the real screen is
  *     shot <name>                   save the screens as /3ds/uqm/<name>.bmp
  *                                   (top) and <name>_bot.bmp (bottom)
  *     burst <name> <n>              save the next n pictures of the top
@@ -1015,6 +1032,19 @@ pushTouch (int x, int y, int down)
 	ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
 	ev.button.x = (Uint16) x;
 	ev.button.y = (Uint16) y;
+	SDL_PushEvent (&ev);
+}
+
+/* A stylus moving while down. */
+static void
+pushMotion (int x, int y)
+{
+	SDL_Event ev;
+	memset (&ev, 0, sizeof ev);
+	ev.type = SDL_MOUSEMOTION;
+	ev.motion.state = SDL_BUTTON (SDL_BUTTON_LEFT);
+	ev.motion.x = (Uint16) x;
+	ev.motion.y = (Uint16) y;
 	SDL_PushEvent (&ev);
 }
 
@@ -1196,15 +1226,18 @@ autoInputThread (void *arg)
 		"start", "a", "b", "x", "y", "l", "r", "select", "zl", "zr"
 	};
 	FILE *f = arg;
-	char line[160];
+	static char line[1024];
 
 	for (;;)
 	{
-		char action[32] = "", param[96] = "";
+		char action[32] = "";
+		static char param[1000];
+				/* long, for "pen" (static: the thread's stack is small) */
 		unsigned delay;
 		unsigned holdMs = 100;
 		unsigned i;
 
+		param[0] = '\0';
 		if (!fgets (line, sizeof line, f))
 		{
 			/* Wait for more lines to be appended. */
@@ -1213,7 +1246,7 @@ autoInputThread (void *arg)
 			continue;
 		}
 
-		if (line[0] == '#' || sscanf (line, "%u %31s %95[^\r\n]",
+		if (line[0] == '#' || sscanf (line, "%u %31s %999[^\r\n]",
 				&delay, action, param) < 2)
 			continue;
 		SDL_Delay (delay);
@@ -1251,6 +1284,73 @@ autoInputThread (void *arg)
 				pushTouch (tx, ty, 1);
 				SDL_Delay (holdMs);
 				pushTouch (tx, ty, 0);
+			}
+			continue;
+		}
+		if (strcmp (action, "drag") == 0)
+		{
+			int px = 0, py = 0, nx, ny, used, i, started = 0;
+			const char *p = param;
+			while (sscanf (p, "%d %d%n", &nx, &ny, &used) == 2)
+			{
+				p += used;
+				if (!started)
+				{
+					pushTouch (nx, ny, 1);
+					started = 1;
+				}
+				else
+				{
+					for (i = 1; i <= 12; i++)
+					{
+						SDL_Delay (20);
+						pushMotion (px + (nx - px) * i / 12,
+								py + (ny - py) * i / 12);
+					}
+				}
+				px = nx;
+				py = ny;
+			}
+			if (started)
+			{
+				SDL_Delay (20);
+				pushTouch (px, py, 0);
+			}
+			continue;
+		}
+		if (strcmp (action, "pen") == 0)
+		{
+			int px = 0, py = 0, nx, ny, used, i, n, started = 0;
+			const char *p = param;
+			while (sscanf (p, "%d %d%n", &nx, &ny, &used) == 2)
+			{
+				p += used;
+				if (started)
+				{
+					const int dx = nx - px, dy = ny - py;
+					/* 0.6 pixels a reading */
+					n = (int) (sqrtf ((float) (dx * dx + dy * dy)) / 0.6f)
+							+ 1;
+					for (i = 1; i <= n; i++)
+					{
+						SDL_Delay (4);
+						UQM3DS_NotebookFakeStylus (
+								px + (dx * i + n / 2) / n + rand () % 3 - 1,
+								py + (dy * i + n / 2) / n + rand () % 3 - 1,
+								1);
+					}
+				}
+				else
+					UQM3DS_NotebookFakeStylus (nx, ny, 1);
+				started = 1;
+				px = nx;
+				py = ny;
+			}
+			if (started)
+			{
+				SDL_Delay (4);
+				UQM3DS_NotebookFakeStylus (px, py, 0);
+				UQM3DS_NotebookFakeStylus (px, py, 0);
 			}
 			continue;
 		}

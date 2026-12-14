@@ -26,7 +26,8 @@ int UQM3DS_ModHas (const void *key);
  * else once. Returns non-zero if it does. */
 int UQM3DS_ModPlay (const void *key, int looping);
 void UQM3DS_ModStop (void);
-/* Non-zero while a module plays (to its end, if not looping). */
+/* Non-zero while a module plays (to its end, if not looping) and is not
+ * paused. */
 int UQM3DS_ModPlaying (void);
 void UQM3DS_ModPause (void);
 void UQM3DS_ModResume (void);

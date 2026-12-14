@@ -146,7 +146,11 @@ TFB_ProcessEvents ()
 			continue;
 		}
 		if (Event.type == SDL_MOUSEMOTION)
+		{	// A stylus moved while down: for the notebook.
+			if (Event.motion.state & SDL_BUTTON (SDL_BUTTON_LEFT))
+				UQM3DS_TouchEvent (Event.motion.x, Event.motion.y, 2);
 			continue;
+		}
 #endif
 		/* Run through the InputEvent filter. */
 		ProcessInputEvent (&Event);
