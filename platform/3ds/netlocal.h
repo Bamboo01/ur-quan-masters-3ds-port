@@ -69,6 +69,12 @@ int UQM3DS_Stream_OpenUdp (int host, const char *address, int udpPort);
  * a combination of the flags above. Call it often. */
 int UQM3DS_Stream_Poll (void);
 
+/* Waits up to ms milliseconds, or less: over local wireless, until a
+ * packet comes in (the poll just before must have found none waiting).
+ * For waiting on the stream in short steps, so that whatever comes in is
+ * seen at once. */
+void UQM3DS_Stream_Wait (int ms);
+
 /* Like send() and recv() on a non-blocking socket: the number of bytes
  * taken or delivered, -1 with errno EWOULDBLOCK when nothing can be done
  * now, -1 with ECONNRESET or ENOTCONN on failure; a read returns 0 once

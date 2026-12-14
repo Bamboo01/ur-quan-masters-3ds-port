@@ -114,7 +114,8 @@ void UQM3DS_BottomBlit (const void *pixels, int pitch,
 
 /* Touch screen. SDL reports the stylus as a mouse; the event loop hands
  * those events here instead of to UQM's input code (main thread).
- * (x, y) is in bottom-screen pixels. */
+ * (x, y) is in bottom-screen pixels; down is 1 when the stylus touches,
+ * 0 when it is lifted, 2 when it moves while down. */
 void UQM3DS_TouchEvent (int x, int y, int down);
 
 /* Taps are queued (up to 16). Returns 1 and the position of the oldest

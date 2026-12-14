@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef UQM_3DS
+#	include <3ds.h>
 #	include <poll.h>
 #	include <unistd.h>
 #endif
@@ -140,20 +141,15 @@ NetManager_deactivateExceptionCallback(NetDescriptor *nd) {
 // that a failed non-blocking connect() wakes its write callback up, as it
 // does on other systems.
 static int
-select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
-		struct timeval *timeout) {
+select3DSOnce(int nfds, fd_set *readfds, fd_set *writefds,
+		fd_set *exceptfds, int timeoutMs) {
 #define MAX_POLL_FDS 16
 	struct pollfd fds[MAX_POLL_FDS];
 	int numFds = 0;
-	int timeoutMs = (int) (timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
 	int i, j;
 	int pollResult;
 	int result = 0;
 	const int streamFd = SOCKET_3DS_STREAM_FD;
-
-	// This runs on every frame of the Super Melee screens, which makes
-	// it the place to keep a hosted game announced (platform/3ds/lobby.c).
-	Lobby3DS_pump();
 
 	// The local wireless stream is not a file descriptor poll() knows.
 	if (streamFd < nfds && (FD_ISSET(streamFd, readfds)
@@ -241,6 +237,53 @@ select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
 			result++;
 	}
 	return result;
+}
+
+// The stream (local wireless) cannot be waited on with poll(), so while
+// it is wanted the wait is cut into short steps, with the stream looked
+// at after each; a step ends early when a local wireless packet comes in.
+// (Sleeping through the whole timeout instead made a network battle
+// stand still for up to half a second whenever the other side's input
+// was a moment late.)
+#define STREAM_WAIT_STEP_MS 4
+static int
+select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
+		struct timeval *timeout) {
+	const int timeoutMs =
+			(int) (timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
+	const int streamFd = SOCKET_3DS_STREAM_FD;
+	fd_set readWanted, writeWanted, exceptWanted;
+	u64 deadline;
+
+	// This runs on every frame of the Super Melee screens, which makes
+	// it the place to keep a hosted game announced (platform/3ds/lobby.c).
+	Lobby3DS_pump();
+
+	if (streamFd >= nfds || !(FD_ISSET(streamFd, readfds)
+			|| FD_ISSET(streamFd, writefds)
+			|| FD_ISSET(streamFd, exceptfds)))
+		return select3DSOnce(nfds, readfds, writefds, exceptfds, timeoutMs);
+
+	readWanted = *readfds;
+	writeWanted = *writefds;
+	exceptWanted = *exceptfds;
+	deadline = osGetTime() + (u64) timeoutMs;
+	for (;;) {
+		u64 now;
+		int result;
+
+		*readfds = readWanted;
+		*writefds = writeWanted;
+		*exceptfds = exceptWanted;
+		result = select3DSOnce(nfds, readfds, writefds, exceptfds, 0);
+		if (result != 0)
+			return result;
+		now = osGetTime();
+		if (now >= deadline)
+			return 0;
+		UQM3DS_Stream_Wait(deadline - now < STREAM_WAIT_STEP_MS ?
+				(int) (deadline - now) : STREAM_WAIT_STEP_MS);
+	}
 }
 #	define select select3DS
 #endif  /* UQM_3DS */

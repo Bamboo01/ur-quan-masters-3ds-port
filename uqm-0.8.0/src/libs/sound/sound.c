@@ -21,6 +21,9 @@
 #include "libs/compiler.h"
 #include "libs/inplib.h"
 #include "libs/memlib.h"
+#ifdef UQM_3DS
+#	include "moddsp.h"
+#endif
 
 
 int musicVolume = NORMAL_VOLUME;
@@ -82,6 +85,14 @@ BOOLEAN
 SoundPlaying (void)
 {
 	int i;
+
+#ifdef UQM_3DS
+	// [3DS port] Music modules play on the DSP (platform/3ds/moddsp.c),
+	// outside the sources below. Without this, WaitForSoundEnd () did not
+	// wait for them and the red alert jingle was stopped as it started.
+	if (UQM3DS_ModPlaying ())
+		return TRUE;
+#endif
 
 	for (i = 0; i < NUM_SOUNDSOURCES; ++i)
 	{

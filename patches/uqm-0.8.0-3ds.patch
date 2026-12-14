@@ -83,7 +83,7 @@
  }
  
 --- a/uqm-0.8.0/src/libs/graphics/sdl/sdl_common.c	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/libs/graphics/sdl/sdl_common.c	2026-11-21 03:29:00.174727300 +0800
++++ b/uqm-0.8.0/src/libs/graphics/sdl/sdl_common.c	2026-12-06 23:39:19.431472500 +0800
 @@ -33,6 +33,9 @@
  #include "libs/log.h"
  #include "libs/memlib.h"
@@ -109,7 +109,7 @@
  
  	Init_DrawCommandQueue ();
  
-@@ -123,6 +132,22 @@
+@@ -123,6 +132,26 @@
  
  	while (SDL_PollEvent (&Event) > 0)
  	{
@@ -127,12 +127,16 @@
 +			continue;
 +		}
 +		if (Event.type == SDL_MOUSEMOTION)
++		{	// A stylus moved while down: for the notebook.
++			if (Event.motion.state & SDL_BUTTON (SDL_BUTTON_LEFT))
++				UQM3DS_TouchEvent (Event.motion.x, Event.motion.y, 2);
 +			continue;
++		}
 +#endif
  		/* Run through the InputEvent filter. */
  		ProcessInputEvent (&Event);
  		/* Handle graphics and exposure events. */
-@@ -196,6 +221,9 @@
+@@ -196,6 +225,9 @@
  			fade_amount == 255 && transition_amount == 255 &&
  			last_fade_amount == 255 && last_transition_amount == 255)
  		return;
@@ -142,7 +146,7 @@
  
  	if (force_full_redraw == TFB_REDRAW_NO &&
  			(fade_amount != 255 || transition_amount != 255 ||
-@@ -239,6 +267,9 @@
+@@ -239,6 +271,9 @@
  	}
  
  	graphics_backend->postprocess ();
@@ -264,8 +268,66 @@
  
  	if ((int)level <= maxLevel)
 --- a/uqm-0.8.0/src/libs/network/connect/connect.c	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/libs/network/connect/connect.c	2026-11-20 02:38:10.968785800 +0800
-@@ -259,9 +259,22 @@
++++ b/uqm-0.8.0/src/libs/network/connect/connect.c	2026-12-06 23:48:33.023349800 +0800
+@@ -33,6 +33,10 @@
+ #include <errno.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef UQM_3DS
++#	include <arpa/inet.h>
++#	include <netinet/in.h>
++#endif
+ #ifdef USE_WINSOCK
+ #	include <winsock2.h>
+ #	include <ws2tcpip.h>
+@@ -159,6 +163,10 @@
+ 		explode();
+ 	}
+ 	if (err != 0) {
++#ifdef UQM_3DS
++		log_add(log_Info, "[3ds] network: connecting failed: %s (%d)",
++				strerror(err), err);
++#endif
+ #ifdef DEBUG
+ 		log_add(log_Debug, "connect() failed: %s.", strerror(err));
+ #endif
+@@ -169,6 +177,9 @@
+ 		return;
+ 	}
+ 
++#ifdef UQM_3DS
++	log_add(log_Info, "[3ds] network: connected");
++#endif
+ #ifdef DEBUG
+ 	log_add(log_Debug, "Connection established.");
+ #endif
+@@ -196,6 +207,10 @@
+ static void
+ connectTimeoutCallback(ConnectState *connectState) {
+ 	connectState->alarm = NULL;
++#ifdef UQM_3DS
++	log_add(log_Info, "[3ds] network: no answer within %u ms; giving up "
++			"on this address", (unsigned) connectState->flags.timeout);
++#endif
+ 
+ 	NetDescriptor_close(connectState->nd);
+ 	connectState->nd = NULL;
+@@ -223,6 +238,14 @@
+ 	assert(connectState->nd == NULL);
+ 
+ 	info = connectState->infoPtr;
++#ifdef UQM_3DS
++	if (info->ai_family == AF_INET) {
++		const struct sockaddr_in *in =
++				(const struct sockaddr_in *) info->ai_addr;
++		log_add(log_Info, "[3ds] network: connecting to %s port %u",
++				inet_ntoa(in->sin_addr), (unsigned) ntohs(in->sin_port));
++	}
++#endif
+ 
+ 	sock = Socket_openNative(info->ai_family, info->ai_socktype,
+ 			info->ai_protocol);
+@@ -259,9 +282,22 @@
  
  	switch (errno) {
  		case EINPROGRESS:
@@ -288,13 +350,65 @@
  
  	// Connection failed immediately. This is just for one of the addresses,
  	// so this does not have to be final.
+--- a/uqm-0.8.0/src/libs/network/connect/listen.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/network/connect/listen.c	2026-12-06 23:48:28.420250400 +0800
+@@ -41,6 +41,10 @@
+ #endif
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef UQM_3DS
++#	include <arpa/inet.h>
++#	include <netinet/in.h>
++#endif
+ 
+ #define DEBUG_LISTEN_REF
+ #ifdef DEBUG_LISTEN_REF
+@@ -207,6 +211,23 @@
+ 	addrOkCount = 0;
+ 	for (addrPtr = info; addrPtr != NULL; addrPtr = addrPtr->ai_next) {
+ 		NetDescriptor *nd;
++#ifdef UQM_3DS
++		// [3DS port] The console has IPv4 only. And what the system's
++		// getaddrinfo() gives for "any address of this machine" is not
++		// to be relied on (an emulator answers with the PC's own); make
++		// it the IPv4 "any" address.
++		if (addrPtr->ai_family != AF_INET) {
++			log_add(log_Info, "[3ds] network: not listening on address "
++					"family %d (IPv4 only)", addrPtr->ai_family);
++			continue;
++		}
++		{
++			struct sockaddr_in *in = (struct sockaddr_in *) addrPtr->ai_addr;
++			in->sin_addr.s_addr = htonl(INADDR_ANY);
++			log_add(log_Info, "[3ds] network: listening on port %u",
++					(unsigned) ntohs(in->sin_port));
++		}
++#endif
+ 		nd = listenPortSingle(listenState, addrPtr);
+ 		if (nd == NULL) {
+ 			// Failed. On to the next.
+@@ -428,6 +449,13 @@
+ 	}
+ #endif
+ 	
++#ifdef UQM_3DS
++	if (addr.ss_family == AF_INET) {
++		const struct sockaddr_in *in = (const struct sockaddr_in *) &addr;
++		log_add(log_Info, "[3ds] network: accepted a connection from %s",
++				inet_ntoa(in->sin_addr));
++	}
++#endif
+ 	newNd = NetDescriptor_new(acceptResult, NULL);
+ 	if (newNd == NULL) {
+ 		int savedErrno = errno;
 --- a/uqm-0.8.0/src/libs/network/netmanager/netmanager_bsd.c	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/libs/network/netmanager/netmanager_bsd.c	2026-11-20 03:26:29.050527100 +0800
-@@ -30,9 +30,17 @@
++++ b/uqm-0.8.0/src/libs/network/netmanager/netmanager_bsd.c	2026-12-06 23:46:27.047128000 +0800
+@@ -30,9 +30,18 @@
  #include <errno.h>
  #include <stdlib.h>
  #include <string.h>
 +#ifdef UQM_3DS
++#	include <3ds.h>
 +#	include <poll.h>
 +#	include <unistd.h>
 +#endif
@@ -308,7 +422,7 @@
  
  
  // INV: The following sets only contain sockets present in the netDescriptor
-@@ -123,6 +131,120 @@
+@@ -123,6 +132,162 @@
  	FD_CLR(nd->socket->fd, &exceptionSet);
  }
  
@@ -321,20 +435,15 @@
 +// that a failed non-blocking connect() wakes its write callback up, as it
 +// does on other systems.
 +static int
-+select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
-+		struct timeval *timeout) {
++select3DSOnce(int nfds, fd_set *readfds, fd_set *writefds,
++		fd_set *exceptfds, int timeoutMs) {
 +#define MAX_POLL_FDS 16
 +	struct pollfd fds[MAX_POLL_FDS];
 +	int numFds = 0;
-+	int timeoutMs = (int) (timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
 +	int i, j;
 +	int pollResult;
 +	int result = 0;
 +	const int streamFd = SOCKET_3DS_STREAM_FD;
-+
-+	// This runs on every frame of the Super Melee screens, which makes
-+	// it the place to keep a hosted game announced (platform/3ds/lobby.c).
-+	Lobby3DS_pump();
 +
 +	// The local wireless stream is not a file descriptor poll() knows.
 +	if (streamFd < nfds && (FD_ISSET(streamFd, readfds)
@@ -422,6 +531,53 @@
 +			result++;
 +	}
 +	return result;
++}
++
++// The stream (local wireless) cannot be waited on with poll(), so while
++// it is wanted the wait is cut into short steps, with the stream looked
++// at after each; a step ends early when a local wireless packet comes in.
++// (Sleeping through the whole timeout instead made a network battle
++// stand still for up to half a second whenever the other side's input
++// was a moment late.)
++#define STREAM_WAIT_STEP_MS 4
++static int
++select3DS(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
++		struct timeval *timeout) {
++	const int timeoutMs =
++			(int) (timeout->tv_sec * 1000 + timeout->tv_usec / 1000);
++	const int streamFd = SOCKET_3DS_STREAM_FD;
++	fd_set readWanted, writeWanted, exceptWanted;
++	u64 deadline;
++
++	// This runs on every frame of the Super Melee screens, which makes
++	// it the place to keep a hosted game announced (platform/3ds/lobby.c).
++	Lobby3DS_pump();
++
++	if (streamFd >= nfds || !(FD_ISSET(streamFd, readfds)
++			|| FD_ISSET(streamFd, writefds)
++			|| FD_ISSET(streamFd, exceptfds)))
++		return select3DSOnce(nfds, readfds, writefds, exceptfds, timeoutMs);
++
++	readWanted = *readfds;
++	writeWanted = *writefds;
++	exceptWanted = *exceptfds;
++	deadline = osGetTime() + (u64) timeoutMs;
++	for (;;) {
++		u64 now;
++		int result;
++
++		*readfds = readWanted;
++		*writefds = writeWanted;
++		*exceptfds = exceptWanted;
++		result = select3DSOnce(nfds, readfds, writefds, exceptfds, 0);
++		if (result != 0)
++			return result;
++		now = osGetTime();
++		if (now >= deadline)
++			return 0;
++		UQM3DS_Stream_Wait(deadline - now < STREAM_WAIT_STEP_MS ?
++				(int) (deadline - now) : STREAM_WAIT_STEP_MS);
++	}
 +}
 +#	define select select3DS
 +#endif  /* UQM_3DS */
@@ -980,6 +1136,33 @@
  } TFB_SoundSource;
  
  extern TFB_SoundSource soundSource[];
+--- a/uqm-0.8.0/src/libs/sound/sound.c	2020-12-27 12:34:23.000000000 +0800
++++ b/uqm-0.8.0/src/libs/sound/sound.c	2026-12-14 15:42:27.698990600 +0800
+@@ -21,6 +21,9 @@
+ #include "libs/compiler.h"
+ #include "libs/inplib.h"
+ #include "libs/memlib.h"
++#ifdef UQM_3DS
++#	include "moddsp.h"
++#endif
+ 
+ 
+ int musicVolume = NORMAL_VOLUME;
+@@ -83,6 +86,14 @@
+ {
+ 	int i;
+ 
++#ifdef UQM_3DS
++	// [3DS port] Music modules play on the DSP (platform/3ds/moddsp.c),
++	// outside the sources below. Without this, WaitForSoundEnd () did not
++	// wait for them and the red alert jingle was stopped as it started.
++	if (UQM3DS_ModPlaying ())
++		return TRUE;
++#endif
++
+ 	for (i = 0; i < NUM_SOUNDSOURCES; ++i)
+ 	{
+ 		TFB_SoundSample *sample;
 --- a/uqm-0.8.0/src/libs/sound/stream.c	2020-12-27 12:34:23.000000000 +0800
 +++ b/uqm-0.8.0/src/libs/sound/stream.c	2026-11-21 22:33:16.835213500 +0800
 @@ -25,6 +25,64 @@
@@ -2779,7 +2962,7 @@
  
  	return (!(GLOBAL (CurrentActivity)
 --- a/uqm-0.8.0/src/uqm/process.c	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/uqm/process.c	2026-11-21 21:54:50.897558400 +0800
++++ b/uqm-0.8.0/src/uqm/process.c	2026-12-06 23:16:44.387618300 +0800
 @@ -33,6 +33,9 @@
  #include "libs/graphics/gfx_common.h"
  #include "libs/log.h"
@@ -2907,7 +3090,7 @@
  		SetPrimType (&DisplayArray[ElementPtr->PrimIndex], NO_PRIM);
  		UnlockElement (hElement);
  	}
-@@ -795,6 +901,381 @@
+@@ -795,6 +901,405 @@
  	}
  }
  
@@ -2940,6 +3123,30 @@
 +				/ (zoom_out << ONE_SHIFT);
 +}
 +
++// Whether p is one of the battle's ships (a link of race_q). An element's
++// pParent is not always one: in a solar system an NPC fleet's element
++// holds its IP_GROUP there (ipdisp.c), so it must not be read as a
++// STARSHIP.
++static BOOLEAN
++TweenIsBattleShip (const void *p)
++{
++	COUNT i;
++
++	if (p == NULL)
++		return FALSE;
++	for (i = 0; i < NUM_PLAYERS; i++)
++	{
++		const QUEUE *pq = &race_q[i];
++		const BYTE *start = pq->pq_tab;
++
++		if (start != NULL && (const BYTE *) p >= start
++				&& (const BYTE *) p
++					< start + pq->object_size * pq->num_objects)
++			return TRUE;
++	}
++	return FALSE;
++}
++
 +// Called by PostProcessQueue() for every element that stays in play,
 +// after it has been placed: notes where exactly it is, and how far its
 +// velocity and the scrolling of the view move it in a step (for something
@@ -2963,7 +3170,7 @@
 +		STARSHIP *StarShipPtr;
 +
 +		GetElementStarShip (ElementPtr, &StarShipPtr);
-+		if (StarShipPtr != NULL && StarShipPtr->hShip)
++		if (TweenIsBattleShip (StarShipPtr) && StarShipPtr->hShip)
 +		{
 +			ELEMENT *ShipPtr;
 +
@@ -3289,7 +3496,7 @@
  static void
  PostProcessQueue (VIEW_STATE view_state, SIZE scroll_x,
  		SIZE scroll_y)
-@@ -967,6 +1448,12 @@
+@@ -967,6 +1472,12 @@
  			}
  
  			PostProcess (ElementPtr);
@@ -3302,7 +3509,7 @@
  
  			if (ObjType < NUM_PRIMS)
  				InsertPrim (&DisplayLinks, ElementPtr->PrimIndex, END_OF_LIST);
-@@ -999,6 +1486,10 @@
+@@ -999,6 +1510,10 @@
  	}
  
  	ReinitQueue (&disp_q);
@@ -3313,7 +3520,7 @@
  
  	for (i = 0; i < MAX_DISPLAY_PRIMS; ++i)
  		SetPrimLinks (&DisplayArray[i], END_OF_LIST, i + 1);
-@@ -1014,11 +1505,25 @@
+@@ -1014,11 +1529,25 @@
  {
  	SIZE scroll_x, scroll_y;
  	VIEW_STATE view_state;
@@ -3339,7 +3546,7 @@
  
  	if (optStereoSFX)
  		UpdateSoundPositions ();
-@@ -1045,14 +1550,39 @@
+@@ -1045,14 +1574,39 @@
  				SetGraphicScale (scale);
  			}
  
@@ -4551,7 +4758,7 @@
  extern NetplayOptions netplayOptions;
  
 --- a/uqm-0.8.0/src/uqm/supermelee/netplay/netplay.h	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netplay.h	2026-11-20 03:17:58.738075300 +0800
++++ b/uqm-0.8.0/src/uqm/supermelee/netplay/netplay.h	2026-12-07 00:05:36.821743200 +0800
 @@ -26,6 +26,12 @@
  
  #define NETPLAY_PROTOCOL_VERSION_MAJOR 0
@@ -4565,6 +4772,22 @@
  
  #define NETPLAY_MIN_UQM_VERSION_MAJOR 0
  #define NETPLAY_MIN_UQM_VERSION_MINOR 6
+@@ -48,7 +54,14 @@
+ 		 * every how many frames a checksum packet is sent. */
+ 
+ #define NETPLAY_READBUFSIZE  2048
+-#define NETPLAY_CONNECTTIMEOUT  2000
++#ifdef UQM_3DS
++	/* [3DS port] A console's Wi-Fi saves power by sleeping between beacons,
++	 * and a phone's hotspot can be slow to pass the first packets; 2 s
++	 * may be too short a wait for a connection to be made there. */
++#	define NETPLAY_CONNECTTIMEOUT  6000
++#else
++#	define NETPLAY_CONNECTTIMEOUT  2000
++#endif
+ 		/* Time to wait for a connect() to succeed. In ms. */
+ //#define NETPLAY_LISTENTIMEOUT   30000
+ //		/* Time to wait for a listen() to succeed. In ms. */
 --- a/uqm-0.8.0/src/uqm/supermelee/netplay/packet.c	2020-12-27 12:34:23.000000000 +0800
 +++ b/uqm-0.8.0/src/uqm/supermelee/netplay/packet.c	2026-11-20 03:19:42.305438900 +0800
 @@ -27,6 +27,9 @@
