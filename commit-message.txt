@@ -1,0 +1,8 @@
+Fix Spathi crash, red alert jingle, network play; add notebook
+
+- Fix a crash on entering the Spathi system (Old 3DS report). The 60 fps code read every element's pParent as a STARSHIP, but in a solar system an NPC fleet's pParent is its IP_GROUP. Only pointers into race_q now count as ships.
+- Play the red alert jingle at the start of an encounter. SoundPlaying() did not count music playing on the DSP, so WaitForSoundEnd() returned at once and the jingle was stopped as it started. Paused DSP music counts as not playing, as with UQM's own streams.
+- Add a notebook on the bottom screen: a NOTES tab on every screen opens 20 handwritten pages, with pen, eraser, clear and page turning, saved as BMPs in userdata/notes. It works by touch alone, so the buttons keep driving the game. Ink comes from every touch screen reading in HID shared memory (about 234 a second), smoothed with a median of three and a 1 euro filter and drawn with a round tip at sub-pixel steps.
+- Local wireless play: wake as soon as data arrives instead of sleeping the full 500 ms input wait. Keep the stream alive from its own thread so lobbies don't time out. Resend unacknowledged data with new data so a lost packet doesn't cost a full resend wait.
+- Wi-Fi play: listen on all addresses, wait 6 s per connection attempt instead of 2, and log every step of hosting and joining.
+- Debug builds: network loss and lag simulation on the UDP test link, and "drag" and "pen" scripted input.
