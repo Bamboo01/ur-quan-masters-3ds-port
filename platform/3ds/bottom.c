@@ -1308,27 +1308,109 @@ drawBattleView (const PANEL_STATE *ps)
 	ShipCard_draw (&ps->cards[0], &r, FALSE, workFrame);
 }
 
-// The last battle: the Sa-Matra over the starfield.
+// The Sa-Matra's screen without its generators, in the rows they are
+// drawn in (bossTop up to bossBottom), kept to be put back under them:
+// the generators spin, and drawing the whole screen again each time took
+// the battle's own time (an Old 3DS lost about a frame in three to it).
+static Uint32 *bossRows;
+static COORD bossTop, bossBottom;
+
+// Copies rows top up to bottom between two frames of the bottom screen's
+// size, under their image locks.
 static void
-drawBossView (const PANEL_STATE *ps)
+copyRows (FRAME from, FRAME to, COORD top, COORD bottom)
+{
+	TFB_Image *src = from->image;
+	TFB_Image *dst = to->image;
+	SDL_Surface *ss, *ds;
+	COORD y;
+
+	LockMutex (src->mutex);
+	LockMutex (dst->mutex);
+	ss = src->NormalImg;
+	ds = dst->NormalImg;
+	if (ss->format->BytesPerPixel == 4 && ds->format->BytesPerPixel == 4
+			&& ss->w == ds->w && bottom <= ss->h && bottom <= ds->h)
+	{
+		for (y = top; y < bottom; ++y)
+			memcpy ((Uint8 *) ds->pixels + y * ds->pitch,
+					(const Uint8 *) ss->pixels + y * ss->pitch, ss->w * 4);
+		dst->dirty = TRUE;
+	}
+	UnlockMutex (dst->mutex);
+	UnlockMutex (src->mutex);
+}
+
+// Saves (save) or puts back the rows bossTop up to bossBottom of
+// workFrame. FALSE if there is nothing to put back.
+static BOOLEAN
+bossRowsTo (BOOLEAN save)
+{
+	TFB_Image *img = workFrame->image;
+	SDL_Surface *surf;
+	BOOLEAN done = FALSE;
+	COORD y;
+
+	if (bossRows == NULL)
+		return FALSE;
+	LockMutex (img->mutex);
+	surf = img->NormalImg;
+	if (surf->format->BytesPerPixel == 4 && surf->w == PANEL_WIDTH
+			&& bossBottom <= surf->h)
+	{
+		for (y = bossTop; y < bossBottom; ++y)
+		{
+			Uint32 *row = bossRows + (y - bossTop) * PANEL_WIDTH;
+			Uint8 *pixels = (Uint8 *) surf->pixels + y * surf->pitch;
+			if (save)
+				memcpy (row, pixels, PANEL_WIDTH * 4);
+			else
+				memcpy (pixels, row, PANEL_WIDTH * 4);
+		}
+		if (!save)
+			img->dirty = TRUE;
+		done = TRUE;
+	}
+	UnlockMutex (img->mutex);
+	return done;
+}
+
+// The last battle: the Sa-Matra over the starfield. With "full", all of
+// it; otherwise only its generators, over what the last full picture had
+// in their rows. FALSE if it had to be all of it after all.
+static BOOLEAN
+drawBossView (const PANEL_STATE *ps, BOOLEAN full)
 {
 	RECT r;
 	STAMP s;
 
-	SetContextBackGroundColor (BLACK_COLOR);
-	ClearDrawable ();
-	if (backdropFrame)
-	{
-		s.origin.x = 0;
-		s.origin.y = 0;
-		s.frame = backdropFrame;
-		DrawStamp (&s);
-	}
 	r.corner.x = 0;
 	r.corner.y = 0;
 	r.extent.width = PANEL_WIDTH;
 	r.extent.height = PANEL_HEIGHT;
-	ShipCard_drawBoss (&r, ps->generators, ps->generatorFrames, workFrame);
+	if (!full && !bossRowsTo (FALSE))
+		full = TRUE;
+	if (full)
+	{
+		SetContextBackGroundColor (BLACK_COLOR);
+		ClearDrawable ();
+		if (backdropFrame)
+		{
+			s.origin.x = 0;
+			s.origin.y = 0;
+			s.frame = backdropFrame;
+			DrawStamp (&s);
+		}
+		ShipCard_drawBoss (&r, ps->generators, workFrame);
+		ShipCard_bossGeneratorRows (&r, &bossTop, &bossBottom);
+		HFree (bossRows);
+		bossRows = HMalloc ((bossBottom - bossTop) * PANEL_WIDTH
+				* sizeof *bossRows);
+		bossRowsTo (TRUE);
+	}
+	ShipCard_drawBossGenerators (&r, ps->generators, ps->generatorFrames,
+			workFrame);
+	return full;
 }
 
 static void
@@ -1804,6 +1886,7 @@ UQM3DS_BottomUpdate (void)
 	PANEL_STATE ps;
 	TimeCount now;
 	BOOLEAN redrawMap;
+	BOOLEAN bossOnly;
 	CONTEXT oldContext;
 	STAMP s;
 
@@ -1868,6 +1951,21 @@ UQM3DS_BottomUpdate (void)
 			&& memcmp (&ps, &shown, sizeof ps) == 0)
 		return;
 
+	// The Sa-Matra's screen, where only the generators' spin changed:
+	// only they are drawn again, and only their rows handed on.
+	bossOnly = FALSE;
+	if (anythingShown && !redrawMap && ps.view == VIEW_BOSS
+			&& shown.view == VIEW_BOSS)
+	{
+		PANEL_STATE was = shown;
+		memcpy (was.generatorFrames, ps.generatorFrames,
+				sizeof was.generatorFrames);
+		bossOnly = memcmp (&ps, &was, sizeof ps) == 0;
+	}
+
+#ifdef UQM3DS_DEBUG_TOOLS
+	const unsigned int drawStart = UQM3DS_Micros ();
+#endif
 	oldContext = SetContext (panelContext);
 	SetContextFGFrame (workFrame);
 	if (ps.view == VIEW_MAP)
@@ -1877,21 +1975,29 @@ UQM3DS_BottomUpdate (void)
 	else if (ps.view == VIEW_BATTLE)
 		drawBattleView (&ps);
 	else if (ps.view == VIEW_BOSS)
-		drawBossView (&ps);
+		bossOnly = !drawBossView (&ps, !bossOnly);
 	else if (ps.view == VIEW_KEYBOARD)
 		drawKeyboardView (&ps);
 	else
 		drawControlsView (&ps);
-	drawNotesTab ();
 
-	// Publish: one blit, done under shownFrame's image lock, so the main
-	// thread sees either the old picture or the new one.
-	SetContextFGFrame (shownFrame);
-	s.origin.x = 0;
-	s.origin.y = 0;
-	s.frame = workFrame;
-	DrawStamp (&s);
-	SetContextFGFrame (workFrame);
+	if (bossOnly)
+	{	// The rest is as it was, NOTES tab included.
+		copyRows (workFrame, shownFrame, bossTop, bossBottom);
+	}
+	else
+	{
+		drawNotesTab ();
+
+		// Publish: one blit, done under shownFrame's image lock, so the
+		// main thread sees either the old picture or the new one.
+		SetContextFGFrame (shownFrame);
+		s.origin.x = 0;
+		s.origin.y = 0;
+		s.frame = workFrame;
+		DrawStamp (&s);
+		SetContextFGFrame (workFrame);
+	}
 	SetContext (oldContext);
 
 	if (redrawMap)
@@ -1900,6 +2006,10 @@ UQM3DS_BottomUpdate (void)
 	shownView = ps.view;
 	anythingShown = TRUE;
 	generation++;
+#ifdef UQM3DS_DEBUG_TOOLS
+	UQM3DS_bottomUs += UQM3DS_Micros () - drawStart;
+	++UQM3DS_bottomDraws;
+#endif
 }
 
 void

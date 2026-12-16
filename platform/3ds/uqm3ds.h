@@ -182,6 +182,10 @@ extern volatile unsigned int UQM3DS_stepsDrawn;
 extern volatile unsigned int UQM3DS_tweensDrawn;
 extern volatile unsigned int UQM3DS_tweensSkipped;
 extern volatile unsigned int UQM3DS_presents;
+/* Game thread time: the battle steps (RedrawQueue) and the bottom screen's
+ * pictures (bottom.c), with how many of each. */
+extern volatile unsigned int UQM3DS_stepUs, UQM3DS_steps;
+extern volatile unsigned int UQM3DS_bottomUs, UQM3DS_bottomDraws;
 void UQM3DS_FrameStats (unsigned int flushUs);
 
 /* Called by TFB_SwapBuffers with the SDL video surface (an SDL_Surface *)

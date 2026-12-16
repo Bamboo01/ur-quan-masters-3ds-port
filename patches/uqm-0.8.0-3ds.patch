@@ -2962,7 +2962,7 @@
  
  	return (!(GLOBAL (CurrentActivity)
 --- a/uqm-0.8.0/src/uqm/process.c	2020-12-27 12:34:23.000000000 +0800
-+++ b/uqm-0.8.0/src/uqm/process.c	2026-12-06 23:16:44.387618300 +0800
++++ b/uqm-0.8.0/src/uqm/process.c	2026-12-16 19:06:17.312473800 +0800
 @@ -33,6 +33,9 @@
  #include "libs/graphics/gfx_common.h"
  #include "libs/log.h"
@@ -3520,7 +3520,7 @@
  
  	for (i = 0; i < MAX_DISPLAY_PRIMS; ++i)
  		SetPrimLinks (&DisplayArray[i], END_OF_LIST, i + 1);
-@@ -1014,11 +1529,25 @@
+@@ -1014,11 +1529,28 @@
  {
  	SIZE scroll_x, scroll_y;
  	VIEW_STATE view_state;
@@ -3529,6 +3529,9 @@
 +	const BOOLEAN timed = tweenTimed;
 +
 +	tweenTimed = FALSE;
++#endif
++#ifdef UQM3DS_DEBUG_TOOLS
++	const unsigned int stepStart = UQM3DS_Micros ();
 +#endif
  
  	SetContext (StatusContext);
@@ -3546,7 +3549,7 @@
  
  	if (optStereoSFX)
  		UpdateSoundPositions ();
-@@ -1045,14 +1574,39 @@
+@@ -1045,19 +1577,48 @@
  				SetGraphicScale (scale);
  			}
  
@@ -3586,6 +3589,15 @@
  		ProcessSound ((SOUND)~0, NULL);
  		FlushSounds ();
  	}
+ 
+ 	DisplayLinks = MakeLinks (END_OF_LIST, END_OF_LIST);
++#ifdef UQM3DS_DEBUG_TOOLS
++	UQM3DS_stepUs += UQM3DS_Micros () - stepStart;
++	++UQM3DS_steps;
++#endif
+ }
+ 
+ // Set the hTarget field to 0 for all elements in the display list that
 --- a/uqm-0.8.0/src/uqm/process.h	2020-12-27 12:34:23.000000000 +0800
 +++ b/uqm-0.8.0/src/uqm/process.h	2026-11-21 17:18:35.406212000 +0800
 @@ -20,6 +20,9 @@

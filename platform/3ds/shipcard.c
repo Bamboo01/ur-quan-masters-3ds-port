@@ -1549,26 +1549,25 @@ ShipCard_samatraGeneratorFrames (BYTE *frames, int max)
 	return n;
 }
 
+// The generators in a row of cells, under the Sa-Matra; the lost ones
+// in this colour.
+#define GEN_CELL_W  38
+#define GEN_ROW_Y   195
+#define BOSS_DEAD_COLOR  BUILD_COLOR_RGBA (0x38, 0x1C, 0x1C, 0xFF)
+
 void
-ShipCard_drawBoss (const RECT *area, COUNT left, const BYTE *frames,
-		FRAME target)
+ShipCard_drawBoss (const RECT *area, COUNT left, FRAME target)
 {
 #define BOSS_TITLE_BACK  BUILD_COLOR_RGBA (0x58, 0x00, 0x00, 0xFF)
 #define BOSS_TITLE_EDGE  BUILD_COLOR_RGBA (0xD0, 0x20, 0x10, 0xFF)
 #define BOSS_TITLE_TEXT  BUILD_COLOR_RGBA (0xFC, 0xE0, 0x40, 0xFF)
 #define BOSS_SIDE_TEXT   BUILD_COLOR_RGBA (0xFC, 0x80, 0x60, 0xFF)
 #define BOSS_BODY_TEXT   BUILD_COLOR_RGBA (0xC8, 0xC8, 0xC8, 0xFF)
-#define BOSS_DEAD_COLOR  BUILD_COLOR_RGBA (0x38, 0x1C, 0x1C, 0xFF)
-	// The generators in a row of cells, under the Sa-Matra.
-#define GEN_CELL_W  38
-#define GEN_ROW_Y   195
 	RACE_DESC *RDPtr = raceDescInPlay (SA_MATRA_ID);
 	const COORD ax = area->corner.x;
 	const COORD ay = area->corner.y;
 	const SIZE w = area->extent.width;
-	const COORD rowX = ax + (w - SAMATRA_GENERATORS * GEN_CELL_W) / 2;
 	char buf[64];
-	COUNT i;
 
 	if (left > SAMATRA_GENERATORS)
 		left = SAMATRA_GENERATORS;
@@ -1601,30 +1600,73 @@ ShipCard_drawBoss (const RECT *area, COUNT left, const BYTE *frames,
 	snprintf (buf, sizeof buf, "SHIELD GENERATORS LEFT: %u OF %u",
 			(unsigned) left, (unsigned) SAMATRA_GENERATORS);
 	drawText (ax + w / 2, ay + 175, ALIGN_CENTER, BOSS_TITLE_TEXT, buf);
-	if (RDPtr != NULL && RDPtr->ship_data.special[1] != 0)
-	{	// The medium generator picture, doubled too: the live ones each
-		// at the point of their spin the battle shows, the lost ones
-		// still and dark.
-		const Color dead = BOSS_DEAD_COLOR;
-		RECT fr;
-
-		for (i = 0; i < SAMATRA_GENERATORS; ++i)
-		{
-			const FRAME generator = SetAbsFrameIndex (
-					RDPtr->ship_data.special[1],
-					(i < left && frames != NULL) ? frames[i] % 10 : 0);
-			if (GetFrameRect (generator, &fr))
-				stampEnlarged (target, generator,
-						rowX + i * GEN_CELL_W
-						+ (GEN_CELL_W - fr.extent.width * 2) / 2,
-						ay + GEN_ROW_Y - fr.extent.height, 2, area,
-						FALSE, i < left ? NULL : &dead);
-		}
-	}
 
 	drawWrapped (ax + w / 2, ay + 223, w - 16, 2, 8, ALIGN_CENTER,
 			left ? BOSS_BODY_TEXT : BOSS_TITLE_TEXT, left ?
 			"WHILE ANY GENERATOR IS LEFT, THE FORCE FIELD DAMAGES WHAT "
 			"TOUCHES IT, AND COMETS AND SENTINELS KEEP COMING." :
 			"ALL THE GENERATORS ARE DESTROYED: THE FORCE FIELD IS DOWN.");
+}
+
+void
+ShipCard_bossGeneratorRows (const RECT *area, COORD *top, COORD *bottom)
+{
+	RACE_DESC *RDPtr = raceDescInPlay (SA_MATRA_ID);
+	SIZE tallest = 0;
+	COUNT i;
+
+	// A generator picture h tall is drawn doubled from GEN_ROW_Y - h.
+	if (RDPtr != NULL && RDPtr->ship_data.special[1] != 0)
+	{
+		for (i = 0; i < 10; ++i)
+		{
+			RECT fr;
+			if (GetFrameRect (SetAbsFrameIndex (
+					RDPtr->ship_data.special[1], i), &fr)
+					&& fr.extent.height > tallest)
+				tallest = fr.extent.height;
+		}
+	}
+	*top = area->corner.y + GEN_ROW_Y - tallest;
+	*bottom = area->corner.y + GEN_ROW_Y + tallest;
+	if (*top < area->corner.y)
+		*top = area->corner.y;
+	if (*bottom > area->corner.y + area->extent.height)
+		*bottom = area->corner.y + area->extent.height;
+	if (*bottom < *top)
+		*bottom = *top;
+}
+
+void
+ShipCard_drawBossGenerators (const RECT *area, COUNT left,
+		const BYTE *frames, FRAME target)
+{
+	RACE_DESC *RDPtr = raceDescInPlay (SA_MATRA_ID);
+	const COORD ay = area->corner.y;
+	const COORD rowX = area->corner.x
+			+ (area->extent.width - SAMATRA_GENERATORS * GEN_CELL_W) / 2;
+	const Color dead = BOSS_DEAD_COLOR;
+	COUNT i;
+
+	if (left > SAMATRA_GENERATORS)
+		left = SAMATRA_GENERATORS;
+	if (RDPtr == NULL || RDPtr->ship_data.special[1] == 0)
+		return;
+	// The medium generator picture, doubled like the Sa-Matra: the live
+	// ones each at the point of their spin the battle shows, the lost
+	// ones still and dark.
+	for (i = 0; i < SAMATRA_GENERATORS; ++i)
+	{
+		const FRAME generator = SetAbsFrameIndex (
+				RDPtr->ship_data.special[1],
+				(i < left && frames != NULL) ? frames[i] % 10 : 0);
+		RECT fr;
+
+		if (GetFrameRect (generator, &fr))
+			stampEnlarged (target, generator,
+					rowX + i * GEN_CELL_W
+					+ (GEN_CELL_W - fr.extent.width * 2) / 2,
+					ay + GEN_ROW_Y - fr.extent.height, 2, area,
+					FALSE, i < left ? NULL : &dead);
+	}
 }

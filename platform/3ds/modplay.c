@@ -356,32 +356,24 @@ startRow (MOD_PLAYER *p, int n, const unsigned char *cell, int repeat)
 				c->tremDepth = y;
 			break;
 		case 0xB:
-			if (!p->looping && c->param <= p->order)
-			{	/* Back: the song is over after this row. */
-				p->breakPending = 2;
-				break;
-			}
-			if (p->breakPending != 2)
-			{
-				if (!p->breakPending)
-					p->nextRow = 0;
-				p->nextOrder = c->param;
-				p->breakPending = 1;
-			}
+			/* Followed back too when not looping, as by UQM's MikMod (which
+			 * UQM runs with its "loop" on): the ending's music jumps back,
+			 * and plays on until the slides are over. */
+			if (!p->breakPending)
+				p->nextRow = 0;
+			p->nextOrder = c->param;
+			p->breakPending = 1;
 			break;
 		case 0xC:
 			c->volume = c->param > 64 ? 64 : c->param;
 			break;
 		case 0xD:
-			if (p->breakPending != 2)
-			{
-				if (!p->breakPending)
-					p->nextOrder = p->order + 1;
-				p->nextRow = x * 10 + y;
-				if (p->nextRow > 63)
-					p->nextRow = 0;
-				p->breakPending = 1;
-			}
+			if (!p->breakPending)
+				p->nextOrder = p->order + 1;
+			p->nextRow = x * 10 + y;
+			if (p->nextRow > 63)
+				p->nextRow = 0;
+			p->breakPending = 1;
 			break;
 		case 0xE:
 			switch (x)
@@ -400,7 +392,7 @@ startRow (MOD_PLAYER *p, int n, const unsigned char *cell, int repeat)
 				case 6:
 					if (y == 0)
 						c->loopRow = p->row;
-					else if (p->breakPending != 2)
+					else
 					{
 						if (c->loopCount == 0)
 							c->loopCount = y;
@@ -598,11 +590,6 @@ mod_tick (MOD_PLAYER *p)
 	}
 	p->repeatRow = 0;
 
-	if (p->breakPending == 2)
-	{
-		endSong (p);
-		return;
-	}
 	if (p->breakPending)
 	{
 		p->order = p->nextOrder;

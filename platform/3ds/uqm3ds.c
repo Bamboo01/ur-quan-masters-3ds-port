@@ -907,6 +907,8 @@ volatile unsigned int UQM3DS_stepsDrawn;
 volatile unsigned int UQM3DS_tweensDrawn;
 volatile unsigned int UQM3DS_tweensSkipped;
 volatile unsigned int UQM3DS_presents;
+volatile unsigned int UQM3DS_stepUs, UQM3DS_steps;
+volatile unsigned int UQM3DS_bottomUs, UQM3DS_bottomDraws;
 
 /* Main thread, after every TFB_FlushGraphics(). Once a second, logs how
  * many pictures went to the screen and what the game thread did, and how
@@ -930,10 +932,18 @@ UQM3DS_FrameStats (unsigned int flushUs)
 		return;
 	if (busyFrames != 0)
 		fprintf (stderr, "[3ds] t=%u fps %u: steps %u, in-between %u "
-				"(skipped %u); drawing %u us a picture; %u to the LCD\n", now,
-				busyFrames * 1000 / (now - windowStart), UQM3DS_stepsDrawn,
-				UQM3DS_tweensDrawn, UQM3DS_tweensSkipped,
-				busyUs / busyFrames, UQM3DS_presents);
+				"(skipped %u); drawing %u us a picture; %u to the LCD; "
+				"game steps %u, %u us each; bottom screen %u, %u us each\n",
+				now, busyFrames * 1000 / (now - windowStart),
+				UQM3DS_stepsDrawn, UQM3DS_tweensDrawn, UQM3DS_tweensSkipped,
+				busyUs / busyFrames, UQM3DS_presents, UQM3DS_steps,
+				UQM3DS_steps ? UQM3DS_stepUs / UQM3DS_steps : 0,
+				UQM3DS_bottomDraws,
+				UQM3DS_bottomDraws ? UQM3DS_bottomUs / UQM3DS_bottomDraws : 0);
+	UQM3DS_steps = 0;
+	UQM3DS_stepUs = 0;
+	UQM3DS_bottomDraws = 0;
+	UQM3DS_bottomUs = 0;
 	UQM3DS_presents = 0;
 	UQM3DS_stepsDrawn = 0;
 	UQM3DS_tweensDrawn = 0;

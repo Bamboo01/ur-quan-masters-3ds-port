@@ -193,8 +193,9 @@ A `DEBUG_TOOLS=1` build adds:
   its SD-card call count, bytes and time.
 - **Frame rate**: once a second, the log gets the pictures shown, the
   game steps, the pictures drawn in between (and left out because the
-  last one was not shown yet), and how long the main thread took to draw
-  a picture.
+  last one was not shown yet), how long the main thread took to draw
+  a picture, and the game thread's time for each battle step and for each
+  bottom-screen picture.
 - **A third way to connect** in the Super Melee network dialog, "Test:
   local stream over UDP": the code local wireless play uses, run between
   two emulators on one PC (which have no local wireless).
@@ -414,6 +415,17 @@ as with UQM's own streams. In Azahar this only shows with the PC music
 chosen and a `dspfirm.cdc` (a dummy one does) on its SD card: without
 one, the music falls back to MikMod.
 
+A jump back in the song order (effect Bxx) is followed whether or not
+the music loops, as UQM's MikMod does (UQM sets its `loop` on in
+`modaud.c`); the end of the order list is what ends music that does not
+loop. Until the eighth report `modplay.c` ended such music at its first
+jump back, and two modules played once have one: the ending's
+`victoryf.mod` (order 19 jumps back to 9) went quiet after 147 s, at
+"...but that day...", where on the PC it plays on until the slides are
+over; the intro's `introx.mod` (order 15 back to 7) the same. The other
+ten modules with a jump back are conversation and orbit music, which
+loop anyway.
+
 ## Bottom screen
 
 The game draws its one 320×240 screen on the top LCD. The bottom LCD
@@ -507,6 +519,15 @@ each spinning as it does in the battle (the frame the battle shows, so a
 damaged one turns slower) and going dark when it is destroyed, with what
 that means for its force field. The count is the one the Sa-Matra's own
 code keeps.
+
+Only the generators are drawn again as they spin (12 times a second):
+the rest of the screen is drawn when the count changes, the rows the
+generators take are kept, and each time they are put back, the
+generators drawn over them, and only those rows handed on
+(`drawBossView` in `bottom.c`). Drawing all of it each time cost the
+game thread 9.6 ms in the emulator's New 3DS mode, about a frame in
+three on an Old 3DS, so that this one battle ran slow; now 1.8 ms, and
+in the emulator the battle went from 47 to 57 frames a second.
 
 ### Keyboard
 
@@ -773,6 +794,16 @@ campaign, and plays Super Melee. Found there and fixed since:
   screen and smooths them, see "Notebook"). Both checked in the
   emulator: the jingle played to its end on the DSP; scripted pen
   readings with a pixel of jitter drew round circles and loops.
+- Eighth report (a whole campaign): the fight with the Sa-Matra ran
+  slow, alone of all battles (its bottom screen was drawn in full 12
+  times a second, see "The Sa-Matra"; checked in the emulator, 47 to 57
+  frames a second); the ending's music stopped at "...but that day..."
+  (the DSP player ended it at a jump back, see "The PC music on the
+  DSP"; checked by playing the module through `modplay.c`, which now
+  goes on past 400 s); and the music in orbit was always the same. That
+  last one is the PC music: its five orbit themes are all
+  `base/nav/orbit.mod`, as in the PC game; the 3DO music and the
+  remixes have five different ones.
 
 The new versions of all of these have not been on a console yet.
 

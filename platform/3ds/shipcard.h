@@ -73,10 +73,22 @@ void ShipCard_draw (const SHIPCARD *card, const RECT *area, BOOLEAN full,
 int ShipCard_samatraGenerators (void);
 
 /* The last battle's screen, drawn over whatever is in the rectangle (a
- * full screen): the Sa-Matra, and its generators in a row, the ones left
- * spinning ("frames", from ShipCard_samatraGeneratorFrames(); may be NULL)
- * and the lost ones dark. Game thread only. */
+ * full screen): the Sa-Matra and the texts, all but the generators, which
+ * ShipCard_drawBossGenerators() draws. Game thread only. */
 void ShipCard_drawBoss (const RECT *area, COUNT generatorsLeft,
+		FRAME target);
+
+/* The rows of the rectangle given to ShipCard_drawBoss() that the
+ * generators are drawn in: from *top up to (not including) *bottom. */
+void ShipCard_bossGeneratorRows (const RECT *area, COORD *top,
+		COORD *bottom);
+
+/* The Sa-Matra's generators in a row, over the screen ShipCard_drawBoss()
+ * drew: the ones left spinning ("frames", from
+ * ShipCard_samatraGeneratorFrames(); may be NULL) and the lost ones dark.
+ * Only they change while the battle goes on, so only they are drawn again
+ * (bottom.c). Game thread only. */
+void ShipCard_drawBossGenerators (const RECT *area, COUNT generatorsLeft,
 		const BYTE *frames, FRAME target);
 
 /* Where in its spin each of the Sa-Matra's generators is: the frame (0-9)

@@ -80,8 +80,8 @@ typedef struct
 int mod_load (MOD_SONG *song, const unsigned char *data, unsigned size);
 void mod_free (MOD_SONG *song);
 
-/* The song from the start. "looping": start over at its end (and follow
- * jumps back); otherwise it ends there, or at the first jump back. */
+/* The song from the start. "looping": start over at its end; otherwise it
+ * ends there. Jumps back are followed either way, as in UQM's MikMod. */
 void mod_start (MOD_PLAYER *p, const MOD_SONG *song, int looping);
 
 /* Plays one tick: afterwards p->ch[i].out says what channel i plays, and

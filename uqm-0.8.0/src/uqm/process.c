@@ -1535,6 +1535,9 @@ RedrawQueue (BOOLEAN clear)
 
 	tweenTimed = FALSE;
 #endif
+#ifdef UQM3DS_DEBUG_TOOLS
+	const unsigned int stepStart = UQM3DS_Micros ();
+#endif
 
 	SetContext (StatusContext);
 
@@ -1612,6 +1615,10 @@ RedrawQueue (BOOLEAN clear)
 	}
 
 	DisplayLinks = MakeLinks (END_OF_LIST, END_OF_LIST);
+#ifdef UQM3DS_DEBUG_TOOLS
+	UQM3DS_stepUs += UQM3DS_Micros () - stepStart;
+	++UQM3DS_steps;
+#endif
 }
 
 // Set the hTarget field to 0 for all elements in the display list that
